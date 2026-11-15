@@ -945,7 +945,6 @@ class IncidentWorkflowService:
                 select(AgentRunRow).where(
                     AgentRunRow.workflow_run_id == workflow_run_id,
                     AgentRunRow.agent_name == agent_name,
-                    AgentRunRow.tool_name.is_(None),
                     AgentRunRow.status == "FAILED",
                 )
             ).all()
