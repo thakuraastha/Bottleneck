@@ -208,7 +208,7 @@ class StrategyPipeline:
         reason = None
         if no_feasible:
             if not evaluated:
-                reason = "No candidate strategy could be constructed from the available suppliers and data."
+                reason = self._diagnose_no_candidates(inputs)
             else:
                 blocking = sorted({v.name for item in evaluated for v in item.feasibility.violations})
                 insufficient = any(item.feasibility.status.value == "INSUFFICIENT_DATA" for item in evaluated)
@@ -226,6 +226,29 @@ class StrategyPipeline:
             constraint_version=inputs.constraint_version(),
             no_feasible_strategy=no_feasible,
             no_feasible_reason=reason,
+        )
+
+    @staticmethod
+    def _diagnose_no_candidates(inputs: ScenarioInputs) -> str:
+        mandatory = [item for item in inputs.missing_data if item in {"inventory", "demand", "component_id", "order_id", "purchase_order"}]
+        if mandatory:
+            return "Mandatory data is missing (" + ", ".join(mandatory) + "); no strategy can be validated."
+        qualified = [
+            supplier for supplier in inputs.suppliers.values()
+            if supplier.supplier_id != inputs.primary_supplier_id
+            and supplier.supplier_id not in inputs.disallowed_supplier_ids
+            and supplier.status == "ACTIVE"
+            and supplier.quality_score >= inputs.minimum_quality
+            and inputs.start_date + timedelta(days=supplier.lead_time_days + inputs.transport_delay_days) <= inputs.end_date
+        ]
+        capacity = sum(supplier.available_capacity for supplier in qualified)
+        primary_note = (
+            f"; primary supplier {inputs.primary_supplier_id} is excluded (open failure)"
+            if inputs.primary_supplier_id in inputs.disallowed_supplier_ids else ""
+        )
+        return (
+            f"No candidate strategy: qualified alternative capacity deliverable within the horizon is {capacity} units "
+            f"({', '.join(s.supplier_id for s in qualified) or 'none'}) against {inputs.required_quantity} required{primary_note}."
         )
 
     @staticmethod
