@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from scripts.seed_database import seed
-from tests.conftest import create_accounts
+from tests.support import create_accounts
 
 
 ROOT = Path(__file__).resolve().parents[2]

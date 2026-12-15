@@ -48,15 +48,38 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def content_payload(strategy_data: dict[str, Any], *, feasibility_status: str, input_version: str, constraint_version: str) -> dict[str, Any]:
-    """The exact fields an approval is bound to (ids and timestamps excluded)."""
-    data = {key: value for key, value in strategy_data.items() if key != "strategy_id"}
+def content_payload(
+    strategy_data: dict[str, Any],
+    *,
+    feasibility_status: str,
+    input_version: str,
+    constraint_version: str,
+    evidence_fingerprint: str,
+) -> dict[str, Any]:
+    """The exact fields an approval is bound to.
+
+    Revision ids, timestamps, and run-specific evidence ids are excluded; the
+    evidence is represented by a run-independent fingerprint of its facts.
+    """
+    data = {key: value for key, value in strategy_data.items() if key not in {"strategy_id", "supporting_evidence"}}
     return {
         "strategy": data,
         "feasibility_status": feasibility_status,
         "input_version": input_version,
         "constraint_version": constraint_version,
+        "evidence_fingerprint": evidence_fingerprint,
     }
+
+
+def evidence_fingerprint(session: Session, evidence_ids: list[str]) -> str:
+    if not evidence_ids:
+        return "none"
+    rows = session.scalars(select(EvidenceRow).where(EvidenceRow.evidence_id.in_(evidence_ids))).all()
+    facts = sorted(
+        (row.evidence_type, row.field, canonical_hash(row.value), row.unit or "", row.source_system, row.source_record_id)
+        for row in rows
+    )
+    return "ev-" + canonical_hash(facts)[:24]
 
 
 def compute_content_hash(row: RecoveryStrategyRow) -> str:
@@ -65,6 +88,7 @@ def compute_content_hash(row: RecoveryStrategyRow) -> str:
         feasibility_status=row.feasibility_status or "",
         input_version=row.input_version or "",
         constraint_version=row.constraint_version or "",
+        evidence_fingerprint=(row.provenance or {}).get("evidence_fingerprint", ""),
     ))
 
 
@@ -115,11 +139,13 @@ class StrategyRevisionService:
         constraint_version = inputs.constraint_version()
         latest = self.latest_revision(incident_id, item.strategy_key)
         strategy_data = item.strategy.model_dump(mode="json")
+        fingerprint = evidence_fingerprint(self.session, list(item.strategy.supporting_evidence))
         probe = RecoveryStrategyRow(
             strategy_data=strategy_data,
             feasibility_status=item.feasibility.status.value,
             input_version=input_version,
             constraint_version=constraint_version,
+            provenance={"evidence_fingerprint": fingerprint},
         )
         content_hash = compute_content_hash(probe)
         if latest is not None and latest.content_hash == content_hash and latest.approval_status in (
@@ -166,6 +192,7 @@ class StrategyRevisionService:
                 "simulation": "DETERMINISTIC (SupplySimulator)",
                 "scoring": "DETERMINISTIC (" + item.evaluation.formula_version + ")",
                 "rationale": item.rationale,
+                "evidence_fingerprint": fingerprint,
             },
             created_by=created_by,
             supersedes_strategy_id=latest.strategy_id if latest else None,

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import uuid4
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -156,7 +157,9 @@ class HumanDecisionService:
             HumanDecisionRow.decision == decision.value,
             HumanDecisionRow.decided_by_user_id == principal.user_id,
         ))
-        if same is not None and row.approval_status in {ApprovalStatus.APPROVED, ApprovalStatus.REJECTED}:
+        settled = ApprovalStatus.APPROVED if decision == DecisionType.APPROVE else ApprovalStatus.REJECTED
+        if same is not None and row.approval_status == settled:
+            # Only a repeat of the decision that is still in force is a harmless duplicate.
             return self._result_for(same, duplicate=True)
 
         # ---- status gates ----
@@ -239,10 +242,11 @@ class HumanDecisionService:
             self.session.add(plan)
         else:
             history = list((active_plan.plan_data or {}).get("history", []))
-            history.append({
+            history.append(jsonable_encoder({
                 "strategy_id": active_plan.strategy_id, "status": active_plan.status,
+                "content_hash": active_plan.content_hash,
                 "revoked_at": active_plan.revoked_at, "revoked_reason": active_plan.revoked_reason,
-            })
+            }))
             plan = active_plan
             plan.strategy_id = row.strategy_id
             plan.plan_data = {**plan_data, "history": history}
