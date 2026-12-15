@@ -28,7 +28,11 @@ const ENDPOINTS = [
   ["POST", "/incidents/{id}/run", "Background Google ADK + CrewAI investigation"],
   ["GET", "/incidents/{id}/audit", "Complete evidence and reasoning trail"],
   ["GET", "/incidents/{id}/simulation", "Deterministic daily supply projection"],
-  ["POST", "/incidents/{id}/approve", "Human approval and local execution plan"],
+  ["POST", "/auth/login", "Authenticated session (role enforced by the API)"],
+  ["POST", "/incidents/{id}/approve", "Approval bound to revision + content hash (approver role)"],
+  ["POST", "/incidents/{id}/sensitivity", "Deterministic what-if analysis (analyst role)"],
+  ["PUT", "/incidents/{id}/assumptions", "Versioned assumptions; invalidates stale approvals"],
+  ["POST", "/workflow-runs/{id}/resume", "Resume an interrupted run from its checkpoints"],
   ["POST", "/incidents/{id}/reject", "Human rejection with recorded reason"],
   ["GET", "/suppliers", "Authorized synthetic supplier records"],
   ["GET", "/evaluations", "Stored quality evaluation runs"],
@@ -48,7 +52,86 @@ const state = {
   simulation: null,
   loading: false,
   running: false,
+  token: sessionStorage.getItem("bottleneck-token"),
+  user: null,
+  selectedStrategyId: null,
 };
+
+function can(permission) {
+  return Boolean(state.user?.permissions?.includes(permission));
+}
+
+function applyPermissions() {
+  $$("[data-requires]").forEach((element) => {
+    if (!can(element.dataset.requires)) {
+      element.disabled = true;
+      element.dataset.permissionLocked = "1";
+      element.title = `Requires the '${element.dataset.requires}' permission`;
+    } else if (element.dataset.permissionLocked) {
+      delete element.dataset.permissionLocked;
+      element.disabled = false;
+      element.title = "";
+    }
+  });
+  $("#user-chip").hidden = !state.user;
+  $("#logout-button").hidden = !state.user;
+  if (state.user) {
+    $("#user-name").textContent = state.user.display_name;
+    $("#user-role").textContent = state.user.role;
+    $("#decision-owner").textContent = can("decide_strategy")
+      ? `${state.user.display_name} (approver)`
+      : `${state.user.display_name} cannot decide (role: ${state.user.role})`;
+  }
+}
+
+function showLogin(message = "") {
+  $("#login-overlay").hidden = false;
+  $("#login-error").textContent = message;
+  $("#login-username").focus();
+}
+
+async function startSession() {
+  if (!state.token) return showLogin();
+  try {
+    state.user = await request("/auth/me");
+    $("#login-overlay").hidden = true;
+    applyPermissions();
+    await loadAll({ quiet: true });
+  } catch (error) {
+    if (error.status !== 401) notice(error.message, "error", 0);
+  }
+}
+
+async function login(event) {
+  event.preventDefault();
+  $("#login-submit").disabled = true;
+  try {
+    const result = await fetch(`${API_BASE}/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("#login-username").value.trim(), password: $("#login-password").value }),
+    });
+    const payload = await result.json().catch(() => null);
+    if (!result.ok) throw new Error(payload?.detail || "Sign-in failed");
+    state.token = payload.access_token;
+    sessionStorage.setItem("bottleneck-token", state.token);
+    $("#login-password").value = "";
+    await startSession();
+  } catch (error) {
+    $("#login-error").textContent = error.message;
+  } finally {
+    $("#login-submit").disabled = false;
+  }
+}
+
+async function logout() {
+  try { await request("/auth/logout", { method: "POST" }); } catch (_) { /* session may already be gone */ }
+  state.token = null;
+  state.user = null;
+  sessionStorage.removeItem("bottleneck-token");
+  applyPermissions();
+  showLogin("Signed out.");
+}
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -97,14 +180,22 @@ function statusBadge(value) {
 }
 
 async function request(path, options = {}) {
+  const auth = state.token ? { Authorization: `Bearer ${state.token}` } : {};
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: { "Content-Type": "application/json", ...auth, ...(options.headers || {}) },
     cache: "no-store",
   });
   const payload = await response.json().catch(() => null);
+  if (response.status === 401) {
+    state.token = null;
+    state.user = null;
+    sessionStorage.removeItem("bottleneck-token");
+    showLogin(payload?.detail === "session expired" ? "Your session expired. Sign in again." : "");
+  }
   if (!response.ok) {
-    const error = new Error(payload?.detail || `Request failed (${response.status})`);
+    const detail = Array.isArray(payload?.detail) ? payload.detail.map((item) => item.msg).join("; ") : payload?.detail;
+    const error = new Error(detail || `Request failed (${response.status})`);
     error.status = response.status;
     throw error;
   }
@@ -253,6 +344,7 @@ function renderAll() {
   renderEvaluations();
   renderCompliance();
   renderEndpoints();
+  applyPermissions();
 }
 
 function renderOffline() {
@@ -324,7 +416,7 @@ function renderIncidents() {
       <div class="mini-metric"><span>First shortage</span><strong>${escapeHTML(state.simulation?.first_actual_shortage_date || "None")}</strong></div>
       <div class="mini-metric"><span>Risk</span><strong>${risk ? `${escapeHTML(risk.severity)} · ${number(risk.overall_score)}/100` : "Not assessed"}</strong></div>
     </div>` : `<div class="empty-state">Select an incident.</div>`;
-  $("#run-investigation").disabled = !incident || state.running;
+  $("#run-investigation").disabled = !incident || state.running || !can("run_workflow");
   $("#run-investigation").textContent = state.running ? "Agents working…" : "Run investigation";
 }
 
@@ -439,35 +531,92 @@ function renderAgents() {
   $("#agent-log").innerHTML = runs.map((run) => `<div class="timeline-item"><strong>${escapeHTML(humanize(run.agent_name))}</strong><span>${run.tool_name ? `Tool · ${escapeHTML(run.tool_name)}` : escapeHTML(run.model_identifier || "Agent stage")}</span><small>${statusBadge(run.status)} · ${dateTime(run.start_time)}</small></div>`).join("") || `<div class="empty-state">No agent events yet.</div>`;
 }
 
-function renderStrategies() {
+const OPEN_STATUSES = ["PENDING_APPROVAL", "APPROVED"];
+
+function selectedStrategy() {
   const strategies = state.audit?.strategies || [];
-  const evaluations = new Map((state.audit?.strategy_evaluations || []).map((row) => [row.strategy_id, row]));
-  const latestRun = latestWorkflow();
-  const recommendedId = latestRun?.state?.recommended_strategy_id;
-  $("#strategy-grid").innerHTML = strategies.map((row) => {
+  return strategies.find((row) => row.strategy_id === state.selectedStrategyId) || null;
+}
+
+function defaultStrategyId() {
+  const strategies = state.audit?.strategies || [];
+  const open = strategies.filter((row) => OPEN_STATUSES.includes(row.approval_status));
+  const recommended = open.filter((row) => row.explanation?.is_recommended).at(-1);
+  return (recommended || open.at(-1) || strategies.at(-1))?.strategy_id || null;
+}
+
+function feasibilityClass(status) {
+  if (status === "FEASIBLE") return "ok";
+  if (status === "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS") return "warn";
+  return "flag";
+}
+
+function renderStrategies() {
+  const all = state.audit?.strategies || [];
+  if (!all.some((row) => row.strategy_id === state.selectedStrategyId)) state.selectedStrategyId = defaultStrategyId();
+  const visible = all.filter((row) => !["SUPERSEDED", "INVALIDATED"].includes(row.approval_status));
+  const hidden = all.length - visible.length;
+  $("#strategy-grid").innerHTML = visible.map((row) => {
     const strategy = row.strategy_data || {};
-    const evaluation = evaluations.get(row.strategy_id);
+    const metrics = row.feasibility?.metrics || {};
     const allocations = strategy.supplier_allocations || [];
-    return `<article class="strategy-card ${row.strategy_id === recommendedId ? "is-recommended" : ""}">
-      <div class="strategy-title"><div><p class="eyebrow">Revision ${row.revision_number}</p><h3>${escapeHTML(humanize(row.strategy_type))}</h3></div>${row.strategy_id === recommendedId ? '<span class="soft-badge">Recommended</span>' : statusBadge(evaluation?.valid ? "PASS" : "FAIL")}</div>
-      <div class="strategy-score">${evaluation ? number(evaluation.weighted_score) : "—"}</div>
+    const recommended = row.explanation?.is_recommended && OPEN_STATUSES.includes(row.approval_status);
+    return `<article class="strategy-card ${recommended ? "is-recommended" : ""} ${row.strategy_id === state.selectedStrategyId ? "is-selected" : ""}" data-strategy-id="${escapeHTML(row.strategy_id)}" tabindex="0">
+      <div class="strategy-title"><div><p class="eyebrow">Revision ${escapeHTML(row.revision ?? "—")} · ${escapeHTML(humanize(row.provenance?.output_kind || "legacy"))}</p><h3>${escapeHTML(humanize(row.strategy_type))}</h3></div>${recommended ? '<span class="soft-badge">Recommended</span>' : statusBadge(row.approval_status || "LEGACY")}</div>
+      <p class="meta-line ${feasibilityClass(row.feasibility_status)}">${escapeHTML(humanize(row.feasibility_status || "not validated"))}</p>
+      <p class="meta-line">hash ${escapeHTML((row.content_hash || "").slice(7, 19))}… · ${escapeHTML(humanize(row.approval_status || ""))}</p>
       <div class="allocation-list">${allocations.map((item) => `<div class="allocation"><span>${escapeHTML(item.supplier_id)}</span><strong>${number(item.quantity)} units · ${escapeHTML(item.expected_arrival_date)}</strong></div>`).join("") || '<div class="allocation"><span>No supplier allocation</span><strong>Wait strategy</strong></div>'}</div>
-      <div class="detail-metrics"><div class="mini-metric"><span>Added cost</span><strong>${money(strategy.estimated_additional_cost)}</strong></div><div class="mini-metric"><span>Residual risk</span><strong>${number(strategy.residual_risk, 1)}%</strong></div></div>
+      <div class="detail-metrics"><div class="mini-metric"><span>Added cost</span><strong>${money(strategy.estimated_additional_cost)}</strong></div><div class="mini-metric"><span>Disruption shortage</span><strong>${metrics.disruption_shortage_units != null ? `${number(metrics.disruption_shortage_units)} units` : "—"}</strong></div></div>
     </article>`;
-  }).join("") || `<div class="empty-state">No recovery strategies have been evaluated.</div>`;
+  }).join("") + (hidden ? `<div class="empty-state">${hidden} superseded or invalidated revision(s) hidden; see the audit trail.</div>` : "")
+    || `<div class="empty-state">No recovery strategies have been evaluated.</div>`;
 
   const reflection = latestReflection();
-  $("#reflection-card").innerHTML = `<div class="card-header"><div><p class="eyebrow">Quality gate</p><h3>Reflection review</h3></div>${statusBadge(reflection ? (reflection.passed ? "PASS" : "FAIL") : "PENDING")}</div>${reflection ? `<div class="reflection-result ${reflection.passed ? "" : "fail"}"><strong>${reflection.passed ? "Recommendation supported" : "Revision required"}</strong><p>${escapeHTML((reflection.result_data?.issues || []).join(" · ") || "Evidence, constraints, and reasoning are consistent.")}</p></div><p class="muted">Revision ${reflection.revision_number} · ${dateTime(reflection.created_at)}</p>` : '<div class="empty-state">Reflection has not run.</div>'}`;
+  $("#reflection-card").innerHTML = `<div class="card-header"><div><p class="eyebrow">Quality gate</p><h3>Reflection review</h3></div>${statusBadge(reflection ? (reflection.passed ? "PASS" : "FAIL") : "PENDING")}</div>${reflection ? `<div class="reflection-result ${reflection.passed ? "" : "fail"}"><strong>${reflection.passed ? "Recommendation supported" : "Revision required"}</strong><p>${escapeHTML((reflection.result_data?.issues || []).join(" · ") || "Evidence, constraints, and reasoning are consistent.")}</p></div><p class="muted">Planning round ${reflection.revision_number} · ${dateTime(reflection.created_at)}</p>` : '<div class="empty-state">Reflection has not run.</div>'}`;
   const incident = selectedIncident();
   $("#decision-state").outerHTML = statusBadge(incident?.status || "No decision").replace("<span", `<span id="decision-state"`);
+
+  const target = selectedStrategy();
+  const must = target?.explanation?.approval_requirements?.must_acknowledge || [];
+  $("#decision-target").innerHTML = target
+    ? `<span><strong>${escapeHTML(humanize(target.strategy_type))}</strong> · revision ${escapeHTML(target.revision)} · ${escapeHTML(humanize(target.approval_status))}</span><code>${escapeHTML(target.content_hash || "")}</code><span>${escapeHTML(target.feasibility?.summary || "")}</span>`
+    : "Select a strategy card.";
+  const unverified = target?.explanation?.uncertainty?.unverified_constraints || [];
+  $("#acknowledgements").innerHTML = must.map((name) => {
+    const detail = unverified.find((item) => item.name === name);
+    return `<label><input type="checkbox" data-ack="${escapeHTML(name)}" /> <span>I acknowledge <strong>${escapeHTML(humanize(name))}</strong> is unverified: ${escapeHTML(detail?.explanation || "")}</span></label>`;
+  }).join("");
+  const decidable = Boolean(target && target.approval_status === "PENDING_APPROVAL" && incident?.status === "WAITING_FOR_APPROVAL");
+  $("#approve-button").disabled = !decidable || !can("decide_strategy");
+  $("#reject-button").disabled = !(target && OPEN_STATUSES.includes(target.approval_status)) || !can("decide_strategy");
   const decisions = state.audit?.human_decisions || [];
-  const canDecide = Boolean(recommendedId && ["WAITING_FOR_APPROVAL", "REJECTED", "APPROVED"].includes(incident?.status));
-  $("#approve-button").disabled = !canDecide;
-  $("#reject-button").disabled = !canDecide;
-  $("#approve-button").textContent = incident?.status === "APPROVED" ? "Re-approve strategy" : "Approve strategy";
+  $("#decision-history").innerHTML = decisions.slice().reverse().map((row) => `<div class="allocation"><span>${escapeHTML(row.decision)} · rev ${escapeHTML(row.strategy_revision ?? "—")} · ${escapeHTML(row.decided_by)} (${escapeHTML(row.decided_by_role || "legacy")})</span><strong>${dateTime(row.decided_at)}</strong></div>`).join("");
+  renderExplanation(target);
+}
+
+function renderExplanation(row) {
+  const node = $("#explanation-body");
+  const e = row?.explanation;
+  if (!e) { node.innerHTML = "Select a strategy card to see its constraints, evidence, uncertainty, and alternatives."; return; }
+  const outcome = e.expected_outcome || {};
+  const checks = (e.constraints || []).map((c) => `<tr><td>${escapeHTML(c.name)}</td><td>${escapeHTML(c.entity)}</td><td class="${c.passed === false ? "flag" : c.passed === null ? "warn" : "ok"}">${c.passed === false ? "FAIL" : c.passed === null ? "UNVERIFIED" : "PASS"}${c.hard ? "" : " (advisory)"}</td><td>${escapeHTML(c.basis)}</td><td>${(safeValue(c.expected))}</td><td>${(safeValue(c.actual))}</td></tr>`).join("");
+  const statements = (e.agent_statement_checks || []).map((f) => `<li class="flag">${escapeHTML(f.status)}: “${escapeHTML(f.statement)}” — ${escapeHTML(f.detail)}</li>`).join("");
+  node.innerHTML = `
+    <div><h4>Disruption</h4><p>${escapeHTML(e.disruption?.event_type)} · ${escapeHTML(e.disruption?.supplier_id)} · ${escapeHTML(e.disruption?.order_id)} · delay ${escapeHTML(e.disruption?.delay_days ?? "—")} days. Affects ${escapeHTML(e.affected_dependencies?.component_id)} (${number(e.affected_dependencies?.outstanding_quantity)} units outstanding) on ${escapeHTML((e.affected_dependencies?.production_lines || []).join(", "))}.</p></div>
+    <div><h4>Proposed actions</h4><ul>${(e.proposed_actions || []).map((a) => `<li>${escapeHTML(humanize(a.action))}: ${escapeHTML(a.supplier_id)} · ${number(a.quantity)} units · arrives ${escapeHTML(a.expected_arrival)} <span class="muted">(${escapeHTML(a.source)})</span></li>`).join("")}</ul></div>
+    <div><h4>Simulated outcome (estimate, not a realized result)</h4><p>Disruption shortage ${number(outcome.disruption_shortage_units)} units through ${escapeHTML(outcome.disruption_window_end)}; structural shortage in horizon ${number(outcome.structural_shortage_units)} units (not caused by this disruption). Additional cost ${money(e.estimated_cost?.additional_procurement_cost)}, total modeled recovery cost ${money(e.estimated_cost?.total_recovery_cost)}; supply restored by ${escapeHTML(outcome.supply_restored_by || "—")}.</p></div>
+    <div><h4>Constraints</h4><table><thead><tr><th>Check</th><th>Entity</th><th>Result</th><th>Basis</th><th>Expected</th><th>Actual</th></tr></thead><tbody>${checks}</tbody></table></div>
+    <div><h4>Supporting evidence</h4><ul>${(e.supporting_evidence || []).map((ev) => `<li>${escapeHTML(ev.field)} = ${(safeValue(ev.value))} ${escapeHTML(ev.unit || "")} <span class="muted">(${escapeHTML(ev.type)}, ${escapeHTML(ev.source)})</span></li>`).join("") || "<li>No linked evidence records.</li>"}</ul></div>
+    <div><h4>Uncertainty</h4><ul>${(e.uncertainty?.unverified_constraints || []).map((c) => `<li class="warn">${escapeHTML(c.name)} (${escapeHTML(c.basis)}): ${escapeHTML(c.explanation)}</li>`).join("")}${(e.uncertainty?.input_conflicts || []).map((c) => `<li class="flag">Conflict on ${escapeHTML(c.entity)} ${escapeHTML(c.field)}: ${escapeHTML(c.source_value)} vs ${escapeHTML(c.reported_value)} — ${escapeHTML(c.resolution)}</li>`).join("")}${(e.uncertainty?.modeling_assumptions || []).map((a) => `<li class="muted">${escapeHTML(a)}</li>`).join("")}</ul></div>
+    ${statements ? `<div><h4>Agent statements not supported by deterministic results</h4><ul>${statements}</ul></div>` : ""}
+    <div><h4>Alternatives</h4><ul>${(e.alternatives || []).map((a) => `<li>${escapeHTML(humanize(a.strategy_type))} · ${escapeHTML(humanize(a.feasibility_status))} · ${money(a.additional_cost)} · ${escapeHTML(a.note || "")}</li>`).join("") || "<li>None.</li>"}</ul></div>
+    <div><h4>Approval requirements</h4><p>${escapeHTML(e.approval_requirements?.execution || "")} Role: ${escapeHTML(e.approval_requirements?.role)}. ${escapeHTML(e.approval_requirements?.separation_of_duties || "")}.</p></div>`;
 }
 
 function renderSuppliers() {
+  const current = $("#sens-supplier").value;
+  $("#sens-supplier").innerHTML = '<option value="">(none)</option>' + state.suppliers.map((supplier) => `<option value="${escapeHTML(supplier.supplier_id)}">${escapeHTML(supplier.supplier_id)} · cap ${number(supplier.available_capacity)}</option>`).join("");
+  $("#sens-supplier").value = current;
   $("#supplier-count").textContent = `${state.suppliers.length} suppliers`;
   $("#supplier-grid").innerHTML = state.suppliers.map((supplier) => `<article class="supplier-card">
     <div class="card-header"><div><p class="eyebrow">${escapeHTML(supplier.supplier_id)}</p><h3>${escapeHTML(supplier.supplier_name)}</h3></div>${statusBadge(supplier.status)}</div>
@@ -519,7 +668,11 @@ async function runInvestigation() {
   renderIncidents();
   notice("Investigation accepted. The dashboard will follow every stage live.");
   try {
-    const runRequest = request(`/incidents/${encodeURIComponent(state.selectedIncidentId)}/run`, { method: "POST" });
+    const runRequest = request(`/incidents/${encodeURIComponent(state.selectedIncidentId)}/run`, {
+      method: "POST",
+      headers: { "Idempotency-Key": `ui-run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` },
+      body: JSON.stringify({ mode: $("#run-mode").value }),
+    });
     let result = null;
     for (let attempt = 0; attempt < 240; attempt += 1) {
       await loadSelectedIncident();
@@ -527,10 +680,15 @@ async function runInvestigation() {
       const workflow = result
         ? state.audit?.workflow_runs?.find((item) => item.workflow_run_id === result.workflow_run_id)
         : latestWorkflow();
-      if (workflow && workflow.status !== "RUNNING") {
+      if (workflow && !["RUNNING", "QUEUED"].includes(workflow.status)) {
         result = await runRequest;
         await loadAll({ quiet: true });
-        if (workflow.status === "COMPLETED") notice("All workflow stages completed and the audit trail is ready.", "success", 8000);
+        if (["WAITING_FOR_REVIEW", "COMPLETED"].includes(workflow.status)) {
+          const outcome = workflow.state?.outcome;
+          notice(outcome === "RECOMMENDATION_READY"
+            ? "Workflow finished. A recommendation is waiting for an authorized approver."
+            : `Workflow finished without an approvable recommendation (${humanize(outcome || "review required")}).`, outcome === "RECOMMENDATION_READY" ? "success" : "info", 9000);
+        }
         else throw new Error(workflow.state?.error || "The investigation failed.");
         return;
       }
@@ -591,31 +749,78 @@ function loadSupplierEmailScenario(supplierId) {
   $("#email-ingestion-result").textContent = `${supplierId} scenario loaded · click Process email`;
 }
 
-function recommendedStrategyId() {
-  const fromWorkflow = latestWorkflow()?.state?.recommended_strategy_id;
-  if (fromWorkflow) return fromWorkflow;
-  const best = (state.audit?.strategy_evaluations || []).filter((item) => item.valid).sort((a, b) => b.weighted_score - a.weighted_score)[0];
-  return best?.strategy_id || null;
-}
-
 async function recordDecision(decision) {
-  const strategyId = recommendedStrategyId();
-  const owner = $("#decision-owner").value.trim();
+  const target = selectedStrategy();
   const reason = $("#decision-reason").value.trim();
-  if (!strategyId) return notice("No valid recommended strategy is available.", "error");
-  if (!owner) return notice("Enter the decision owner.", "error");
+  if (!target) return notice("Select a strategy revision first.", "error");
   if (decision === "reject" && !reason) return notice("A rejection reason is required.", "error");
+  const acknowledged = $$("#acknowledgements [data-ack]").filter((box) => box.checked).map((box) => box.dataset.ack);
   const button = decision === "approve" ? $("#approve-button") : $("#reject-button");
   button.disabled = true;
   try {
     const result = await request(`/incidents/${encodeURIComponent(state.selectedIncidentId)}/${decision}`, {
       method: "POST",
-      body: JSON.stringify({ strategy_id: strategyId, decided_by: owner, reason: reason || null }),
+      headers: { "Idempotency-Key": `ui-${decision}-${target.strategy_id}-${Date.now()}` },
+      body: JSON.stringify({
+        strategy_id: target.strategy_id,
+        revision: target.revision,
+        content_hash: target.content_hash,
+        reason: reason || null,
+        acknowledged_uncertainties: acknowledged,
+      }),
     });
     await loadAll({ quiet: true });
-    notice(`${humanize(decision)} recorded. Incident status is ${humanize(result.incident_status)}.`, "success", 8000);
+    notice(`${humanize(decision)} recorded for revision ${result.revision}. Incident status is ${humanize(result.incident_status)}.`, "success", 8000);
+  } catch (error) {
+    await loadAll({ quiet: true });  // refresh first: a reload clears earlier error notices
+    notice(error.message, "error", 0);
+  } finally { renderStrategies(); }
+}
+
+function sensitivityOverrides() {
+  const overrides = {};
+  const num = (id) => { const value = $(id).value.trim(); return value === "" ? null : Number(value); };
+  if (num("#sens-demand") !== null) overrides.demand_multiplier = num("#sens-demand");
+  if (num("#sens-inventory") !== null) overrides.inventory_delta_units = num("#sens-inventory");
+  if (num("#sens-lead") !== null) overrides.lead_time_delta_days = num("#sens-lead");
+  if (num("#sens-capacity") !== null && $("#sens-supplier").value) overrides.supplier_capacity = { [$("#sens-supplier").value]: num("#sens-capacity") };
+  if (num("#sens-transport") !== null) overrides.transport_capacity_units = num("#sens-transport");
+  if (num("#sens-transport-delay") !== null) overrides.transport_delay_days = num("#sens-transport-delay");
+  if (num("#sens-budget") !== null) overrides.budget = num("#sens-budget");
+  return overrides;
+}
+
+function renderSensitivity(result) {
+  const changed = (pair) => pair.original !== pair.modified ? `<span class="warn">${(safeValue(pair.original))} → ${(safeValue(pair.modified))}</span>` : (safeValue(pair.original));
+  const rec = result.recommended;
+  const describe = (item) => item ? `${humanize(item.strategy_type)} (${item.suppliers.join(", ")})` : "none feasible";
+  const rows = result.strategies.map((row) => `<tr>
+    <td>${escapeHTML(humanize(row.strategy_type))}<br /><span class="muted">${escapeHTML(row.allocations.map((a) => `${a.supplier_id} ${a.quantity}`).join(", "))}</span></td>
+    <td class="${row.became_infeasible ? "flag" : row.became_feasible ? "ok" : ""}">${changed(row.feasibility)}</td>
+    <td>${changed(row.disruption_shortage_units)}</td>
+    <td>${changed(row.total_recovery_cost)}</td>
+    <td>${row.why.map((w) => `<div class="flag">${escapeHTML(w.constraint)} · ${escapeHTML(w.entity)}: expected ${(safeValue(w.expected))}, got ${(safeValue(w.actual))}</div>`).join("")}${row.resolved_violations.map((w) => `<div class="ok">resolved ${escapeHTML(w.constraint)} · ${escapeHTML(w.entity)}</div>`).join("")}</td>
+  </tr>`).join("");
+  $("#sensitivity-result").innerHTML = `
+    <p><strong>Recommendation:</strong> ${escapeHTML(describe(rec.original))} → ${escapeHTML(describe(rec.modified))}${rec.changed ? ' <span class="warn">(changed)</span>' : ""}</p>
+    ${result.no_feasible_strategy.modified ? `<p class="flag">No feasible strategy under the modified assumptions: ${escapeHTML(result.no_feasible_strategy.modified_reason || "")}</p>` : ""}
+    <p class="muted">Do-nothing disruption shortage: ${(safeValue(result.baseline.original?.do_nothing_disruption_shortage_units))} → ${(safeValue(result.baseline.modified?.do_nothing_disruption_shortage_units))} units. Approvals that would be invalidated if applied: ${result.approvals_that_would_be_invalidated.length}.</p>
+    <table><thead><tr><th>Strategy</th><th>Feasibility</th><th>Disruption shortage</th><th>Total recovery cost</th><th>Why it changed</th></tr></thead><tbody>${rows}</tbody></table>
+    ${result.applied ? `<p class="success">Applied as assumption version ${result.applied.version}; ${result.applied.invalidated_strategy_ids.length} revision(s) invalidated and re-evaluated. Renewed approval is required.</p>` : ""}`;
+}
+
+async function runSensitivity(apply) {
+  if (!state.selectedIncidentId) return notice("Select an incident first.", "error");
+  const reason = $("#sens-reason").value.trim();
+  if (apply && !reason) return notice("A reason is required to apply assumptions.", "error");
+  try {
+    const result = await request(`/incidents/${encodeURIComponent(state.selectedIncidentId)}/sensitivity`, {
+      method: "POST",
+      body: JSON.stringify({ overrides: sensitivityOverrides(), apply, reason: reason || null }),
+    });
+    renderSensitivity(result);
+    if (apply) { await loadAll({ quiet: true }); renderSensitivity(result); notice("New assumptions applied; affected approvals were invalidated.", "success", 8000); }
   } catch (error) { notice(error.message, "error", 0); }
-  finally { renderStrategies(); }
 }
 
 async function runEvaluation() {
@@ -638,6 +843,8 @@ document.addEventListener("click", (event) => {
   if (tabButton) selectTab(tabButton.dataset.tab);
   const incidentButton = event.target.closest("[data-incident-id]");
   if (incidentButton) void selectIncident(incidentButton.dataset.incidentId, Boolean(incidentButton.dataset.goTab));
+  const strategyCard = event.target.closest("[data-strategy-id]");
+  if (strategyCard) { state.selectedStrategyId = strategyCard.dataset.strategyId; renderStrategies(); }
 });
 
 $("#menu-button").addEventListener("click", () => {
@@ -653,7 +860,11 @@ $("#load-supplier-b-email").addEventListener("click", () => loadSupplierEmailSce
 $("#approve-button").addEventListener("click", () => void recordDecision("approve"));
 $("#reject-button").addEventListener("click", () => void recordDecision("reject"));
 $("#run-evaluation").addEventListener("click", () => void runEvaluation());
+$("#sens-run").addEventListener("click", () => void runSensitivity(false));
+$("#sens-apply").addEventListener("click", () => void runSensitivity(true));
+$("#login-form").addEventListener("submit", (event) => void login(event));
+$("#logout-button").addEventListener("click", () => void logout());
 window.addEventListener("hashchange", () => selectTab(location.hash.slice(1) || "overview", false));
 
 selectTab(location.hash.slice(1) || "overview", false);
-void loadAll({ quiet: true });
+void startSession();

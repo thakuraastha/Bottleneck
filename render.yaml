@@ -15,3 +15,15 @@ services:
         value: production
       - key: GEMINI_API_KEY
         sync: false
+      - key: BOTTLENECK_LOG_FORMAT
+        value: json
+      - key: BOTTLENECK_BOOTSTRAP_USERS
+        sync: false
+      - key: BOTTLENECK_BOOTSTRAP_PASSWORD_ANALYST
+        sync: false
+      - key: BOTTLENECK_BOOTSTRAP_PASSWORD_APPROVER
+        sync: false
+      - key: BOTTLENECK_BOOTSTRAP_PASSWORD_VIEWER
+        sync: false
+      - key: BOTTLENECK_INGEST_TOKEN
+        sync: false

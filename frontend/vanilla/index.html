@@ -13,6 +13,16 @@
     <script src="./app.js" defer></script>
   </head>
   <body>
+    <div class="login-overlay" id="login-overlay" hidden>
+      <form class="login-card" id="login-form" autocomplete="on">
+        <div class="brand"><div class="brand-mark" aria-hidden="true">B</div><div><strong>Bottleneck</strong><span>Sign in to continue</span></div></div>
+        <label class="field"><span>Username</span><input id="login-username" name="username" autocomplete="username" required maxlength="64" /></label>
+        <label class="field"><span>Password</span><input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256" /></label>
+        <button class="button button-primary" type="submit" id="login-submit">Sign in</button>
+        <p class="muted" id="login-error" role="alert"></p>
+        <p class="muted small">Your role (viewer, analyst, approver) is assigned by an administrator and enforced by the API.</p>
+      </form>
+    </div>
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
@@ -66,7 +76,9 @@
           </div>
           <div class="topbar-actions">
             <div class="api-status" id="api-status"><span></span> API checking</div>
+            <div class="user-chip" id="user-chip" hidden><strong id="user-name"></strong><span class="soft-badge" id="user-role"></span></div>
             <button class="button button-secondary" id="refresh-button">Refresh data</button>
+            <button class="button button-secondary" id="logout-button" hidden>Sign out</button>
           </div>
         </header>
 
@@ -129,7 +141,10 @@
           <section class="tab-panel" data-panel="incidents">
             <div class="section-intro">
               <div><p class="eyebrow">Detection and response</p><h2>Incident command</h2></div>
-              <button class="button button-primary" id="run-investigation">Run investigation</button>
+              <div class="button-row">
+                <label class="field inline-field"><span>Mode</span><select id="run-mode"><option value="agents">Live agents (needs model key)</option><option value="deterministic">Deterministic baseline</option></select></label>
+                <button class="button button-primary" id="run-investigation" data-requires="run_workflow">Run investigation</button>
+              </div>
             </div>
             <article class="card email-ingestion-card">
               <div class="card-header"><div><p class="eyebrow">Supplier email intake</p><h3>Process a supplier failure email</h3></div><span class="soft-badge">Gmail / Form → Incident</span></div>
@@ -144,7 +159,7 @@
                 <label class="field email-body"><span>Email body</span><textarea id="email-body" rows="4" maxlength="20000">Supplier A reports a factory capacity failure affecting MOTOR-X7. PO-X7-1001 will be delayed. Find qualified replacement suppliers and protect Motor X7 production.</textarea></label>
               </div>
               <label class="checkbox-row"><input id="auto-run-email" type="checkbox" checked /> <span>Start all agents automatically after the email is received</span></label>
-              <div class="button-row"><button class="button button-primary" id="ingest-email">Process email and create incident</button><span id="email-ingestion-result" class="muted">Cloud email intake ready</span></div>
+              <div class="button-row"><button class="button button-primary" id="ingest-email" data-requires="ingest_events">Process email and create incident</button><span id="email-ingestion-result" class="muted">Cloud email intake ready</span></div>
             </article>
             <div class="grid incident-layout">
               <article class="card incident-list-card">
@@ -197,16 +212,43 @@
               <article class="card" id="reflection-card"></article>
               <article class="card decision-card">
                 <div class="card-header"><div><p class="eyebrow">Human control</p><h3>Decision gate</h3></div></div>
-                <p class="muted">Approval creates a local execution plan only after deterministic constraints and reflection pass.</p>
-                <label class="field"><span>Decision owner</span><input id="decision-owner" value="Faculty Reviewer" maxlength="100" /></label>
+                <p class="muted">Approval authorizes exactly the revision shown below (revision number and content hash). It creates a plan record only; no order is placed.</p>
+                <div class="field"><span>Decision owner</span><strong id="decision-owner">Sign in as an approver</strong></div>
+                <div class="field"><span>Strategy revision</span><div id="decision-target" class="decision-target muted">Select a strategy card.</div></div>
+                <div id="acknowledgements" class="acknowledgements"></div>
                 <label class="field"><span>Reason / note</span><textarea id="decision-reason" rows="3" placeholder="Optional for approval, required for rejection"></textarea></label>
                 <div class="button-row">
-                  <button class="button button-primary" id="approve-button">Approve strategy</button>
-                  <button class="button button-danger" id="reject-button">Reject</button>
+                  <button class="button button-primary" id="approve-button" data-requires="decide_strategy">Approve this revision</button>
+                  <button class="button button-danger" id="reject-button" data-requires="decide_strategy">Reject</button>
                 </div>
                 <div id="decision-history" class="decision-history"></div>
               </article>
             </div>
+
+            <article class="card" id="explanation-card">
+              <div class="card-header"><div><p class="eyebrow">Why this strategy</p><h3>Evidence-supported explanation</h3></div></div>
+              <div id="explanation-body" class="explanation-body muted">Select a strategy card to see its constraints, evidence, uncertainty, and alternatives.</div>
+            </article>
+            <article class="card" id="sensitivity-card">
+              <div class="card-header"><div><p class="eyebrow">What-if analysis</p><h3>Sensitivity analysis</h3></div><span class="soft-badge">Deterministic</span></div>
+              <p class="muted">Change assumptions and recompute feasibility, shortage, cost, and the recommendation. Analysis alone changes nothing; applying creates a new assumption version and invalidates affected approvals.</p>
+              <div class="sensitivity-grid">
+                <label class="field"><span>Demand multiplier</span><input id="sens-demand" type="number" step="0.05" min="0.1" max="10" placeholder="1.0" /></label>
+                <label class="field"><span>Inventory change (units)</span><input id="sens-inventory" type="number" step="10" placeholder="0" /></label>
+                <label class="field"><span>Lead-time change (days, all suppliers)</span><input id="sens-lead" type="number" step="1" placeholder="0" /></label>
+                <label class="field"><span>Supplier</span><select id="sens-supplier"></select></label>
+                <label class="field"><span>Supplier capacity override</span><input id="sens-capacity" type="number" step="10" min="0" placeholder="unchanged" /></label>
+                <label class="field"><span>Transport capacity (units)</span><input id="sens-transport" type="number" step="50" min="0" placeholder="unknown" /></label>
+                <label class="field"><span>Transport delay (days)</span><input id="sens-transport-delay" type="number" step="1" min="0" placeholder="0" /></label>
+                <label class="field"><span>Budget</span><input id="sens-budget" type="number" step="500" min="0" placeholder="policy default" /></label>
+              </div>
+              <label class="field"><span>Reason (required to apply)</span><input id="sens-reason" maxlength="500" /></label>
+              <div class="button-row">
+                <button class="button button-secondary" id="sens-run" data-requires="run_analysis">Analyze</button>
+                <button class="button button-primary" id="sens-apply" data-requires="manage_assumptions">Apply as new assumptions</button>
+              </div>
+              <div id="sensitivity-result" class="sensitivity-result"></div>
+            </article>
           </section>
 
           <section class="tab-panel" data-panel="suppliers">
@@ -217,7 +259,7 @@
           <section class="tab-panel" data-panel="evaluation">
             <div class="section-intro">
               <div><p class="eyebrow">Measured system quality</p><h2>Evaluation evidence</h2></div>
-              <button class="button button-primary" id="run-evaluation">Run evaluation suite</button>
+              <button class="button button-primary" id="run-evaluation" data-requires="run_analysis">Run evaluation suite</button>
             </div>
             <div id="evaluation-grid" class="evaluation-grid"></div>
             <article class="card">

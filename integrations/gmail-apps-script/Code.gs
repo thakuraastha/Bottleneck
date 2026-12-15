@@ -7,8 +7,20 @@
  * their verified content to the deployed Cloud Run ingestion endpoint.
  */
 
-const BOTTLENECK_API =
+// Configure in Apps Script: Project Settings -> Script Properties
+//   BOTTLENECK_API   full URL of /integrations/email/ingest
+//   BOTTLENECK_TOKEN the ingest service token (same value as BOTTLENECK_INGEST_TOKEN)
+const DEFAULT_BOTTLENECK_API =
   "https://bottleneck-545600829568.asia-south2.run.app/integrations/email/ingest";
+
+function bottleneckConfig_() {
+  const properties = PropertiesService.getScriptProperties();
+  const token = properties.getProperty("BOTTLENECK_TOKEN");
+  if (!token) {
+    throw new Error("Set the BOTTLENECK_TOKEN script property to the Bottleneck ingest service token.");
+  }
+  return { url: properties.getProperty("BOTTLENECK_API") || DEFAULT_BOTTLENECK_API, token: token };
+}
 const INCOMING_LABEL = "Bottleneck/Incoming";
 const PROCESSED_LABEL = "Bottleneck/Processed";
 
@@ -31,6 +43,7 @@ function setupBottleneckGmailBridge() {
 function syncSupplierFailureEmails() {
   const incoming = getOrCreateLabel_(INCOMING_LABEL);
   const processed = getOrCreateLabel_(PROCESSED_LABEL);
+  const config = bottleneckConfig_();
   const threads = GmailApp.search(`label:"${INCOMING_LABEL}" -label:"${PROCESSED_LABEL}"`, 0, 20);
 
   threads.forEach((thread) => {
@@ -42,9 +55,10 @@ function syncSupplierFailureEmails() {
         body: message.getPlainBody().slice(0, 20000),
         received_at: message.getDate().toISOString(),
       };
-      const response = UrlFetchApp.fetch(BOTTLENECK_API, {
+      const response = UrlFetchApp.fetch(config.url, {
         method: "post",
         contentType: "application/json",
+        headers: { Authorization: "Bearer " + config.token },
         payload: JSON.stringify(payload),
         muteHttpExceptions: true,
       });

@@ -231,6 +231,23 @@ class AuthService:
         token, _ = self._issue(user, TOKEN_KIND_SERVICE, timedelta(days=days))
         return token
 
+    def register_service_token(self, username: str, token: str, *, days: int = 365) -> None:
+        """Register an externally generated secret (e.g. a platform secret) as a service token."""
+        if len(token) < 32:
+            raise ValueError("service tokens must be at least 32 characters")
+        user = self._user_by_name(username)
+        if user is None or not user.active:
+            raise LookupError(f"active user not found: {username}")
+        digest = token_digest(token)
+        if self.session.scalar(select(AuthTokenRow).where(AuthTokenRow.token_digest == digest)):
+            return
+        now = utc_now()
+        self.session.add(AuthTokenRow(
+            token_id=str(uuid4()), token_digest=digest, user_id=user.user_id, kind=TOKEN_KIND_SERVICE,
+            created_at=now, expires_at=now + timedelta(days=days),
+        ))
+        self.session.commit()
+
     def _issue(self, user: UserRow, kind: str, ttl: timedelta) -> tuple[str, AuthTokenRow]:
         token = secrets.token_urlsafe(32)
         now = utc_now()

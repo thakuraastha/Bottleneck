@@ -20,6 +20,7 @@ from app.config import get_settings
 from app.database import build_engine, create_schema, session_factory
 from app.database.tables import IncidentRow, SupplierRow
 from app.events import EmailIncidentService
+from app.security.bootstrap import bootstrap_from_environment
 from seed_database import seed
 
 
@@ -33,6 +34,10 @@ def initialize() -> None:
     engine.dispose()
     if supplier_count == 0:
         seed(database_url=settings.database_url, data_dir=settings.data_dir)
+    with sessions() as session:
+        created = bootstrap_from_environment(session, password_min_length=settings.password_min_length)
+        if created:
+            print(f"bootstrap accounts ready: {', '.join(created)}")
     with sessions() as session:
         incident_count = session.scalar(select(func.count()).select_from(IncidentRow)) or 0
         if incident_count == 0:

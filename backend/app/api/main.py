@@ -127,23 +127,24 @@ def create_app(database_url: str | None = None) -> FastAPI:
         token = request_id_var.set(request_id)
         started = time.perf_counter()
         try:
-            response = await call_next(request)
-        except Exception:
-            logger.exception("unhandled error on %s %s", request.method, request.url.path)
-            response = JSONResponse(status_code=500, content={"detail": "internal server error", "request_id": request_id})
+            try:
+                response = await call_next(request)
+            except Exception:
+                logger.exception("unhandled error on %s %s", request.method, request.url.path)
+                response = JSONResponse(status_code=500, content={"detail": "internal server error", "request_id": request_id})
+            response.headers["X-Request-ID"] = request_id
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            if request.url.path.startswith(("/auth", "/incidents", "/workflow-runs", "/dashboard", "/security", "/audit-log")):
+                response.headers["Cache-Control"] = "no-store"
+            logger.info(
+                "%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code,
+                (time.perf_counter() - started) * 1000,
+            )
+            return response
         finally:
             request_id_var.reset(token)
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith(("/auth", "/incidents", "/workflow-runs", "/dashboard", "/security")):
-            response.headers["Cache-Control"] = "no-store"
-        logger.info(
-            "%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code,
-            (time.perf_counter() - started) * 1000,
-        )
-        return response
     application.state.SessionFactory = SessionFactory
     application.state.workflow_tasks = workflow_tasks
     application.mount("/a2a", build_a2a_app(), name="crew-a2a")
@@ -633,7 +634,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
         session: Session = Depends(db_session), principal: Principal = can_revise,
     ) -> dict:
         _require_incident(session, incident_id)
-        GuardrailService.require_safe_text(proposal.model_dump_json())
+        try:
+            GuardrailService.require_safe_text(proposal.model_dump_json())
+        except GuardrailViolation as exc:
+            raise HTTPException(status_code=422, detail=exc.result.detail) from exc
         try:
             result = AnalysisService(session, get_settings()).revalidate(
                 incident_id, principal=principal,

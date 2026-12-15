@@ -164,3 +164,27 @@ async def test_a2a_endpoint_requires_service_token() -> None:
 
         ok = await client.get("/.well-known/agent-card.json", headers={"Authorization": f"Bearer {service_token()}"})
         assert ok.status_code == 200
+
+
+def test_secret_based_bootstrap_creates_accounts_and_ingest_token(tmp_path, monkeypatch) -> None:
+    from app.database import create_schema
+    from app.security.bootstrap import bootstrap_from_environment
+
+    url = f"sqlite:///{tmp_path / 'bootstrap.db'}"
+    engine = build_engine(url)
+    create_schema(engine)
+    token = "t" * 40
+    monkeypatch.setenv("BOTTLENECK_BOOTSTRAP_USERS", "ops-lead:approver,planner:analyst,ghost:viewer,bad:admin")
+    monkeypatch.setenv("BOTTLENECK_BOOTSTRAP_PASSWORD_OPS_LEAD", "approver-secret-123")
+    monkeypatch.setenv("BOTTLENECK_BOOTSTRAP_PASSWORD_PLANNER", "planner-secret-123")
+    monkeypatch.setenv("BOTTLENECK_INGEST_TOKEN", token)
+    with session_factory(engine)() as session:
+        created = bootstrap_from_environment(session)
+        again = bootstrap_from_environment(session)  # idempotent across restarts
+        roles = {row.username: row.role for row in session.scalars(select(UserRow))}
+    assert created == ["ops-lead", "planner", "email-intake"] and again == ["email-intake"]
+    assert roles == {"ops-lead": "approver", "planner": "analyst", "email-intake": "ingest"}  # ghost: no password; bad: no role
+    with TestClient(create_app(url)) as client:
+        assert client.post("/events", json=EVENT, headers={"Authorization": f"Bearer {token}"}).status_code == 422  # unseeded DB, but authenticated
+        assert client.post("/auth/login", json={"username": "ops-lead", "password": "approver-secret-123"}).status_code == 200
+    engine.dispose()

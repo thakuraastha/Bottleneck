@@ -373,3 +373,33 @@ td code { font-size: 10px; color: #566078; }
   .timeline-item small { grid-column: 1 / -1; }
   .card { padding: 19px; }
 }
+
+
+/* ---- authentication, approval binding, sensitivity ---- */
+.login-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px); }
+.login-overlay[hidden] { display: none; }
+.login-card { width: min(380px, 92vw); display: grid; gap: 14px; padding: 28px; border-radius: 18px; background: #fff; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25); }
+.user-chip { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
+.user-chip[hidden], #logout-button[hidden] { display: none; }
+.inline-field { display: flex; align-items: center; gap: 8px; }
+.inline-field select { min-width: 220px; }
+.small { font-size: 0.8rem; }
+.decision-target { display: grid; gap: 4px; font-size: 0.9rem; word-break: break-all; }
+.decision-target code { font-size: 0.8rem; }
+.acknowledgements { display: grid; gap: 6px; margin: 8px 0; }
+.acknowledgements label { display: flex; gap: 8px; align-items: flex-start; font-size: 0.88rem; }
+.strategy-card { cursor: pointer; }
+.strategy-card.is-selected { outline: 3px solid #2563eb; outline-offset: 2px; }
+.strategy-card .meta-line { font-size: 0.78rem; color: #64748b; margin: 4px 0; word-break: break-all; }
+.explanation-body { display: grid; gap: 14px; }
+.explanation-body h4 { margin: 0 0 6px; font-size: 0.95rem; }
+.explanation-body table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.explanation-body td, .explanation-body th { padding: 4px 6px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+.flag { color: #b91c1c; font-weight: 600; }
+.ok { color: #15803d; font-weight: 600; }
+.warn { color: #b45309; font-weight: 600; }
+.sensitivity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin: 12px 0; }
+.sensitivity-result { margin-top: 14px; display: grid; gap: 12px; overflow-x: auto; }
+.sensitivity-result table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.sensitivity-result td, .sensitivity-result th { padding: 6px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+[data-requires][disabled] { opacity: 0.55; cursor: not-allowed; }
