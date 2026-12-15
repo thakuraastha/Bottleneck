@@ -4,7 +4,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +53,25 @@ class Settings(BaseSettings):
 
     minimum_quality_score: float = Field(default=80.0, ge=0, le=100)
     maximum_replanning_attempts: int = Field(default=2, ge=0, le=5)
+
+    # Feasibility policy. A tolerance of None reports disruption shortage as an
+    # advisory outcome; a number turns it into a hard service-level constraint.
+    max_disruption_shortage_units: int | None = Field(default=None, ge=0)
+
+    # Authentication and authorization.
+    session_ttl_minutes: int = Field(default=480, ge=5, le=7 * 24 * 60)
+    password_min_length: int = Field(default=12, ge=8, le=128)
+    login_max_failures: int = Field(default=5, ge=1, le=50)
+    login_lockout_minutes: int = Field(default=15, ge=1, le=24 * 60)
+    a2a_service_token: SecretStr | None = None
+    cors_origins: str = "http://127.0.0.1:3000,http://localhost:3000"
+
+    # Durable orchestration.
+    workflow_lease_seconds: int = Field(default=300, ge=30, le=24 * 3600)
+
+    # Logging.
+    log_level: str = "INFO"
+    log_format: str = Field(default="text", pattern="^(text|json)$")
 
 
 @lru_cache

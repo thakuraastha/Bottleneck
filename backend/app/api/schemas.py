@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.models.investigations import ProposedAllocation
+from app.services.scenario_inputs import ScenarioAssumptions
 
 
 class ErrorResponse(BaseModel):
@@ -35,9 +38,20 @@ class EmailIncidentResponse(EventIngestionResponse):
 
 
 class DecisionRequest(BaseModel):
-    strategy_id: str
-    decided_by: str
-    reason: str | None = None
+    """Approval/rejection of one exact strategy revision.
+
+    There is deliberately no reviewer-name field: the decision maker is the
+    authenticated caller. Unknown fields (for example ``decided_by``) are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_id: str = Field(min_length=1, max_length=64)
+    revision: int = Field(ge=1)
+    content_hash: str = Field(min_length=10, max_length=100)
+    reason: str | None = Field(default=None, max_length=2000)
+    acknowledged_uncertainties: list[str] = Field(default_factory=list, max_length=50)
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class DecisionResponse(BaseModel):
@@ -45,6 +59,55 @@ class DecisionResponse(BaseModel):
     incident_status: str
     execution_plan_id: str | None
     duplicate: bool
+    strategy_id: str
+    revision: int | None
+    content_hash: str | None
+    approval_status: str
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    user: dict[str, Any]
+
+
+class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["agents", "deterministic"] = "agents"
+
+
+class StrategyProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_type: Literal["WAIT", "EXPEDITE", "PARTIAL_SWITCH", "FULL_SWITCH", "SPLIT_ORDER"]
+    allocations: list[ProposedAllocation] = Field(min_length=1, max_length=20)
+    rationale: str = Field(min_length=5, max_length=2000)
+    assumptions: list[str] = Field(default_factory=list, max_length=20)
+
+
+class AssumptionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assumptions: ScenarioAssumptions
+    reason: str = Field(min_length=3, max_length=2000)
+    revalidate: bool = True
+
+
+class SensitivityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    overrides: ScenarioAssumptions
+    apply: bool = False
+    reason: str | None = Field(default=None, max_length=2000)
 
 
 class StatusResponse(BaseModel):

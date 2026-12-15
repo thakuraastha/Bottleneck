@@ -47,10 +47,16 @@ class ConstraintValidationEngine:
                 violations.append(self._violation("supplier_capacity", supplier.available_capacity, quantity, supplier_id, "Combined allocation exceeds supplier capacity for the stated period."))
             if supplier.quality_score < context.minimum_quality:
                 violations.append(self._violation("minimum_quality", context.minimum_quality, supplier.quality_score, supplier_id, "Supplier quality score is below the required threshold."))
+        # Per-allocation checks. (Previously these read a loop variable leaked from
+        # the allocation-summing loop, so only the last allocation was checked.)
+        for allocation in strategy.supplier_allocations:
+            supplier = context.suppliers.get(allocation.supplier_id)
+            if supplier is None:
+                continue
             if allocation.expedite and not supplier.expedite_supported:
-                violations.append(self._violation("expedite_supported", True, False, supplier_id, "Expedite was proposed without an explicit supplier capability."))
+                violations.append(self._violation("expedite_supported", True, False, allocation.supplier_id, "Expedite was proposed without an explicit supplier capability."))
             if context.planning_end_date and allocation.expected_arrival_date > context.planning_end_date:
-                violations.append(self._violation("delivery_feasibility", f"on or before {context.planning_end_date}", allocation.expected_arrival_date, supplier_id, "Expected arrival falls outside the common planning horizon."))
+                violations.append(self._violation("delivery_feasibility", f"on or before {context.planning_end_date}", allocation.expected_arrival_date, allocation.supplier_id, "Expected arrival falls outside the common planning horizon."))
         return ConstraintResult(
             strategy_id=strategy.strategy_id,
             status=ValidationStatus.FAIL if violations else ValidationStatus.PASS,

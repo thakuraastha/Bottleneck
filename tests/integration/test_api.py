@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from scripts.seed_database import seed
+from tests.conftest import create_accounts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,7 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_event_and_incident_read_endpoints(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'api.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         payload = {
             "event_id": "EV-API-1",
             "event_type": "SUPPLIER_DELAY",
@@ -47,7 +50,9 @@ def test_event_and_incident_read_endpoints(tmp_path: Path) -> None:
 def test_api_rejects_unknown_supplier(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'api-invalid.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         response = client.post("/events", json={
             "event_type": "SUPPLIER_DELAY", "source_system": "test", "entity_id": "UNKNOWN",
             "timestamp": "2026-01-15T09:00:00Z", "payload": {"supplier_id": "UNKNOWN"},
@@ -60,7 +65,9 @@ def test_api_rejects_unknown_supplier(tmp_path: Path) -> None:
 def test_email_ingestion_creates_incident_and_source_evidence(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'email-api.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         payload = {
             "message_id": "mail-supplier-delay-001",
             "sender": "operations@supplier-a.example",
@@ -89,7 +96,9 @@ def test_email_ingestion_creates_incident_and_source_evidence(tmp_path: Path) ->
 def test_email_subject_prioritizes_failed_replacement_supplier(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'replacement-email-api.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         response = client.post("/integrations/email/ingest", json={
             "message_id": "mail-replacement-b-failure-001",
             "sender": "operations@supplier-b.example",
@@ -109,7 +118,9 @@ def test_email_subject_prioritizes_failed_replacement_supplier(tmp_path: Path) -
 def test_email_supplier_failure_phrase_does_not_match_supplier_f(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'supplier-boundary-email-api.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         response = client.post("/integrations/email/ingest", json={
             "message_id": "gmail-synthetic-supplier-a",
             "sender": "aastha.thakur.23cse@bmu.edu.in",
@@ -130,7 +141,9 @@ def test_email_supplier_failure_phrase_does_not_match_supplier_f(tmp_path: Path)
 def test_evaluation_endpoint_persists_measured_results(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'api-evaluation.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         event = client.post("/events", json={
             "event_type": "SUPPLIER_DELAY", "source_system": "evaluation_test", "entity_id": "PO-X7-1001",
             "timestamp": "2026-01-15T09:00:00Z",
@@ -153,7 +166,9 @@ def test_live_run_requires_model_credential_without_creating_fake_logs(tmp_path:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     url = f"sqlite:///{tmp_path / 'api-live-run.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url)) as client:
+        client.headers.update(accounts.login(client, "analyst"))
         created = client.post("/events", json={
             "event_type": "SUPPLIER_DELAY", "source_system": "run_test", "entity_id": "PO-X7-1001",
             "timestamp": "2026-01-15T09:00:00Z",
@@ -172,7 +187,9 @@ def test_live_run_requires_model_credential_without_creating_fake_logs(tmp_path:
 def test_compliance_detects_cloud_run_hostname(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path / 'api-compliance.db'}"
     seed(database_url=url, data_dir=ROOT / "data")
+    accounts = create_accounts(url)
     with TestClient(create_app(url), base_url="https://bottleneck-example.asia-south2.run.app") as client:
+        client.headers.update(accounts.login(client, "analyst"))
         response = client.get("/system/compliance")
 
     assert response.status_code == 200

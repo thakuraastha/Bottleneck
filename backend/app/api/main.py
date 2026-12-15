@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.a2a import build_a2a_app
@@ -34,13 +38,25 @@ from app.database.tables import (
     SupplierCandidateRow,
     SupplyChainEventRow,
     WorkflowRunRow,
+    WorkflowStageRow,
 )
 from app.events import EmailIncidentService, EventService
 from app.evaluation import EvaluationRunner
 from app.events.service import EventValidationError
-from app.models.domain import DecisionType, EventType, HumanDecision, SupplyChainEvent
-from app.security import GuardrailService, GuardrailViolation
-from app.services.decisions import DecisionConflictError, HumanDecisionService
+from app.models.domain import DecisionType, EventType, SupplyChainEvent
+from app.models.investigations import ProposedStrategy
+from app.observability.logging_config import configure_logging, request_id_var
+from app.security import (
+    AuthenticationError,
+    AuthService,
+    GuardrailService,
+    GuardrailViolation,
+    Permission,
+    Principal,
+    record_audit,
+)
+from app.services.analysis import AnalysisConflictError, AnalysisService
+from app.services.decisions import DecisionError, HumanDecisionService
 from app.simulation import SupplySimulator
 from app.tools import SupplyChainTools
 from app.services.workflow_runs import (
@@ -48,10 +64,12 @@ from app.services.workflow_runs import (
     ModelCredentialMissingError,
     WorkflowAlreadyRunningError,
     WorkflowModelConfigurationError,
+    WorkflowStateError,
     WorkflowUpstreamUnavailableError,
 )
 
 from .schemas import (
+    AssumptionsRequest,
     ComplianceResponse,
     CriterionEvidence,
     DecisionRequest,
@@ -60,8 +78,17 @@ from .schemas import (
     EmailIncidentResponse,
     EventIngestionResponse,
     IncidentReportResponse,
+    LoginRequest,
+    LoginResponse,
+    RunRequest,
+    SensitivityRequest,
     StatusResponse,
+    StrategyProposalRequest,
 )
+
+
+logger = logging.getLogger("bottleneck.api")
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 
 
 def create_app(database_url: str | None = None) -> FastAPI:
@@ -72,9 +99,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
 
     workflow_tasks: set[asyncio.Task[None]] = set()
 
+    configure_logging(settings.log_level, settings.log_format)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         create_schema(engine)
+        IncidentWorkflowService(SessionFactory, settings=get_settings()).recover_interrupted()
         yield
         for task in workflow_tasks:
             task.cancel()
@@ -85,10 +115,35 @@ def create_app(database_url: str | None = None) -> FastAPI:
     application = FastAPI(title="Bottleneck API", version="0.1.0", lifespan=lifespan)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://127.0.0.1:3000", "http://localhost:3000"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
+        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
     )
+
+    @application.middleware("http")
+    async def request_context(request: Request, call_next):
+        supplied = request.headers.get("x-request-id", "")
+        request_id = supplied if _REQUEST_ID.match(supplied) else uuid4().hex
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("unhandled error on %s %s", request.method, request.url.path)
+            response = JSONResponse(status_code=500, content={"detail": "internal server error", "request_id": request_id})
+        finally:
+            request_id_var.reset(token)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith(("/auth", "/incidents", "/workflow-runs", "/dashboard", "/security")):
+            response.headers["Cache-Control"] = "no-store"
+        logger.info(
+            "%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code,
+            (time.perf_counter() - started) * 1000,
+        )
+        return response
     application.state.SessionFactory = SessionFactory
     application.state.workflow_tasks = workflow_tasks
     application.mount("/a2a", build_a2a_app(), name="crew-a2a")
@@ -97,12 +152,98 @@ def create_app(database_url: str | None = None) -> FastAPI:
         with request.app.state.SessionFactory() as session:
             yield session
 
+    def auth_service(session: Session) -> AuthService:
+        current = get_settings()
+        return AuthService(
+            session,
+            session_ttl_minutes=current.session_ttl_minutes,
+            password_min_length=current.password_min_length,
+            max_failures=current.login_max_failures,
+            lockout_minutes=current.login_lockout_minutes,
+        )
+
+    def current_principal(request: Request, session: Session = Depends(db_session)) -> Principal:
+        header = request.headers.get("authorization", "")
+        token = header[7:].strip() if header[:7].lower() == "bearer " else None
+        try:
+            principal = auth_service(session).resolve(token)
+        except AuthenticationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc), headers={"WWW-Authenticate": "Bearer"}
+            ) from exc
+        request.state.principal = principal
+        return principal
+
+    def require(permission: Permission):
+        def dependency(
+            request: Request,
+            principal: Principal = Depends(current_principal),
+            session: Session = Depends(db_session),
+        ) -> Principal:
+            if not principal.can(permission):
+                record_audit(
+                    session, user_id=principal.user_id, role=principal.role.value,
+                    action=f"{request.method} {request.url.path}", outcome="DENIED", target=None,
+                    detail={"missing_permission": permission.value}, request_id=request_id_var.get(),
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"role '{principal.role.value}' lacks permission '{permission.value}'",
+                )
+            return principal
+
+        return dependency
+
+    can_read = Depends(require(Permission.READ))
+    can_ingest = Depends(require(Permission.INGEST_EVENTS))
+    can_run = Depends(require(Permission.RUN_WORKFLOW))
+    can_decide = Depends(require(Permission.DECIDE_STRATEGY))
+    can_assume = Depends(require(Permission.MANAGE_ASSUMPTIONS))
+    can_analyze = Depends(require(Permission.RUN_ANALYSIS))
+    can_revise = Depends(require(Permission.REVISE_STRATEGY))
+
     @application.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @application.get("/ready")
+    def ready(session: Session = Depends(db_session)) -> dict[str, str]:
+        try:
+            session.execute(text("SELECT 1"))
+        except Exception as exc:  # pragma: no cover - exercised only when the database is down
+            raise HTTPException(status_code=503, detail="database unavailable") from exc
+        return {"status": "ready"}
+
+    # ------------------------------------------------------------------ auth
+    @application.post("/auth/login", response_model=LoginResponse)
+    def login(credentials: LoginRequest, session: Session = Depends(db_session)) -> LoginResponse:
+        try:
+            token, row, user = auth_service(session).login(credentials.username, credentials.password)
+        except AuthenticationError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        return LoginResponse(
+            access_token=token,
+            expires_at=row.expires_at,
+            user={"user_id": user.user_id, "username": user.username, "display_name": user.display_name, "role": user.role},
+        )
+
+    @application.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+    def logout(principal: Principal = Depends(current_principal), session: Session = Depends(db_session)) -> None:
+        auth_service(session).revoke(principal.token_id)
+        record_audit(session, user_id=principal.user_id, role=principal.role.value, action="auth.logout", outcome="ALLOWED")
+
+    @application.get("/auth/me")
+    def me(principal: Principal = Depends(current_principal)) -> dict:
+        return {
+            "user_id": principal.user_id,
+            "username": principal.username,
+            "display_name": principal.display_name,
+            "role": principal.role.value,
+            "permissions": sorted(permission.value for permission in principal.permissions),
+        }
+
     @application.post("/events", response_model=EventIngestionResponse, status_code=status.HTTP_201_CREATED)
-    def create_event(event: SupplyChainEvent, session: Session = Depends(db_session)) -> EventIngestionResponse:
+    def create_event(event: SupplyChainEvent, session: Session = Depends(db_session), principal: Principal = can_ingest) -> EventIngestionResponse:
         try:
             GuardrailService.require_safe_text(event.model_dump_json())
             return EventIngestionResponse.model_validate(EventService(session).ingest(event).__dict__)
@@ -125,10 +266,10 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @application.post("/incidents", response_model=EventIngestionResponse, status_code=status.HTTP_201_CREATED)
-    def create_incident(event: SupplyChainEvent, session: Session = Depends(db_session)) -> EventIngestionResponse:
+    def create_incident(event: SupplyChainEvent, session: Session = Depends(db_session), principal: Principal = can_ingest) -> EventIngestionResponse:
         if event.event_type != EventType.MANUAL_INCIDENT:
             raise HTTPException(status_code=422, detail="direct incident creation requires MANUAL_INCIDENT")
-        return create_event(event, session)
+        return create_event(event, session, principal)
 
     @application.post(
         "/integrations/email/ingest",
@@ -138,6 +279,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     def ingest_email(
         email: EmailIncidentRequest,
         session: Session = Depends(db_session),
+        principal: Principal = can_ingest,
     ) -> EmailIncidentResponse:
         try:
             GuardrailService.require_safe_text(email.model_dump_json())
@@ -159,12 +301,12 @@ def create_app(database_url: str | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @application.get("/incidents")
-    def list_incidents(session: Session = Depends(db_session)) -> list[dict]:
+    def list_incidents(session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         rows = session.scalars(select(IncidentRow).order_by(IncidentRow.created_at.desc())).all()
         return [_incident_dict(row) for row in rows]
 
     @application.get("/dashboard/summary")
-    def dashboard_summary(session: Session = Depends(db_session)) -> dict:
+    def dashboard_summary(session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
         incidents = session.scalars(select(IncidentRow)).all()
         active = [row for row in incidents if row.status not in {"APPROVED", "CLOSED", "FAILED"}]
         latest_risk: dict[str, RiskAssessmentRow] = {}
@@ -190,58 +332,113 @@ def create_app(database_url: str | None = None) -> FastAPI:
         }
 
     @application.get("/incidents/{incident_id}")
-    def get_incident(incident_id: str, session: Session = Depends(db_session)) -> dict:
+    def get_incident(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
         return _incident_dict(_require_incident(session, incident_id))
 
+    def _schedule(service: IncidentWorkflowService, incident_id: str, run_id: str):
+        task = asyncio.create_task(service.execute(incident_id, run_id))
+        workflow_tasks.add(task)
+        task.add_done_callback(workflow_tasks.discard)
+
     @application.post("/incidents/{incident_id}/run", status_code=status.HTTP_202_ACCEPTED)
-    async def run_incident(incident_id: str, session: Session = Depends(db_session)) -> dict:
+    async def run_incident(
+        incident_id: str,
+        body: RunRequest | None = None,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
+        session: Session = Depends(db_session),
+        principal: Principal = can_run,
+    ) -> dict:
         _require_incident(session, incident_id)
         settings = get_settings()
-        service = IncidentWorkflowService(
-            application.state.SessionFactory,
-            settings=settings,
-        )
+        service = IncidentWorkflowService(application.state.SessionFactory, settings=settings)
+        mode = (body or RunRequest()).mode
         try:
-            row = service.start(incident_id)
+            started = service.start_run(
+                incident_id, mode=mode, idempotency_key=idempotency_key, requested_by=principal.user_id,
+            )
+            row = started.run
+            record_audit(
+                session, user_id=principal.user_id, role=principal.role.value, action="workflow.start",
+                outcome="DUPLICATE" if started.duplicate else "ALLOWED", target=incident_id,
+                detail={"workflow_run_id": row.workflow_run_id, "mode": mode}, request_id=request_id_var.get(),
+            )
+            if started.duplicate:
+                return {**_row_dict(row), "duplicate": True}
             if os.getenv("VERCEL") or os.getenv("K_SERVICE"):
                 await service.execute(incident_id, row.workflow_run_id)
-                with application.state.SessionFactory() as completed_session:
-                    completed = completed_session.get(
-                        WorkflowRunRow, row.workflow_run_id
-                    )
-                    return _row_dict(completed) if completed else _row_dict(row)
-            task = asyncio.create_task(service.execute(incident_id, row.workflow_run_id))
-            workflow_tasks.add(task)
-            task.add_done_callback(workflow_tasks.discard)
-            return _row_dict(row)
+                return {**_row_dict(service.get_run(row.workflow_run_id)), "duplicate": False}
+            _schedule(service, incident_id, row.workflow_run_id)
+            return {**_row_dict(row), "duplicate": False}
         except ModelCredentialMissingError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except WorkflowAlreadyRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except WorkflowStateError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except WorkflowUpstreamUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except WorkflowModelConfigurationError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @application.get("/workflow-runs/{workflow_run_id}")
+    def workflow_run(workflow_run_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
+        row = session.get(WorkflowRunRow, workflow_run_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="workflow run not found")
+        stages = session.scalars(
+            select(WorkflowStageRow).where(WorkflowStageRow.workflow_run_id == workflow_run_id).order_by(WorkflowStageRow.sequence)
+        ).all()
+        return {**_row_dict(row), "stages": [_row_dict(stage) for stage in stages]}
+
+    @application.post("/workflow-runs/{workflow_run_id}/resume", status_code=status.HTTP_202_ACCEPTED)
+    async def resume_run(workflow_run_id: str, session: Session = Depends(db_session), principal: Principal = can_run) -> dict:
+        service = IncidentWorkflowService(application.state.SessionFactory, settings=get_settings())
+        try:
+            row = service.resume(workflow_run_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (WorkflowStateError, WorkflowAlreadyRunningError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        record_audit(session, user_id=principal.user_id, role=principal.role.value, action="workflow.resume",
+                     outcome="ALLOWED", target=workflow_run_id, request_id=request_id_var.get())
+        if os.getenv("VERCEL") or os.getenv("K_SERVICE"):
+            await service.execute(row.incident_id, workflow_run_id)
+            return _row_dict(service.get_run(workflow_run_id))
+        _schedule(service, row.incident_id, workflow_run_id)
+        return _row_dict(row)
+
+    @application.post("/workflow-runs/{workflow_run_id}/cancel")
+    def cancel_run(workflow_run_id: str, session: Session = Depends(db_session), principal: Principal = can_run) -> dict:
+        service = IncidentWorkflowService(application.state.SessionFactory, settings=get_settings())
+        try:
+            row = service.cancel(workflow_run_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WorkflowStateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        record_audit(session, user_id=principal.user_id, role=principal.role.value, action="workflow.cancel",
+                     outcome="ALLOWED", target=workflow_run_id, request_id=request_id_var.get())
+        return _row_dict(row)
+
     @application.get("/incidents/{incident_id}/status", response_model=StatusResponse)
-    def incident_status(incident_id: str, session: Session = Depends(db_session)) -> StatusResponse:
+    def incident_status(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> StatusResponse:
         incident = _require_incident(session, incident_id)
         workflow = session.scalar(select(WorkflowRunRow).where(WorkflowRunRow.incident_id == incident_id).order_by(WorkflowRunRow.started_at.desc()))
         return StatusResponse(incident_id=incident_id, status=incident.status, latest_workflow_status=workflow.status if workflow else None)
 
     @application.get("/incidents/{incident_id}/evidence")
-    def incident_evidence(incident_id: str, session: Session = Depends(db_session)) -> list[dict]:
+    def incident_evidence(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         _require_incident(session, incident_id)
         return [_row_dict(row) for row in session.scalars(select(EvidenceRow).where(EvidenceRow.incident_id == incident_id))]
 
     @application.get("/incidents/{incident_id}/risk")
-    def incident_risk(incident_id: str, session: Session = Depends(db_session)) -> dict | None:
+    def incident_risk(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict | None:
         _require_incident(session, incident_id)
         row = session.scalar(select(RiskAssessmentRow).where(RiskAssessmentRow.incident_id == incident_id).order_by(RiskAssessmentRow.assessed_at.desc()))
         return _row_dict(row) if row else None
 
     @application.get("/incidents/{incident_id}/simulation")
-    def incident_simulation(incident_id: str, session: Session = Depends(db_session)) -> dict:
+    def incident_simulation(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
         incident = _require_incident(session, incident_id)
         result = _baseline_simulation(session, incident)
         if result is None:
@@ -249,13 +446,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
         return result.model_dump(mode="json")
 
     @application.get("/incidents/{incident_id}/strategies")
-    def incident_strategies(incident_id: str, session: Session = Depends(db_session)) -> list[dict]:
+    def incident_strategies(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         _require_incident(session, incident_id)
         strategies = session.scalars(select(RecoveryStrategyRow).where(RecoveryStrategyRow.incident_id == incident_id)).all()
         return [_row_dict(row) for row in strategies]
 
     @application.get("/incidents/{incident_id}/workflow")
-    def incident_workflow(incident_id: str, session: Session = Depends(db_session)) -> dict:
+    def incident_workflow(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
         _require_incident(session, incident_id)
         runs = session.scalars(
             select(WorkflowRunRow)
@@ -270,7 +467,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
         return {"workflow_runs": [_row_dict(row) for row in runs], "agent_runs": [_row_dict(row) for row in agents]}
 
     @application.get("/incidents/{incident_id}/audit")
-    def incident_audit(incident_id: str, session: Session = Depends(db_session)) -> dict:
+    def incident_audit(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
         """Return the complete persisted evidence trail for one incident."""
         incident = _require_incident(session, incident_id)
         workflows = session.scalars(
@@ -365,23 +562,150 @@ def create_app(database_url: str | None = None) -> FastAPI:
         }
 
     @application.get("/incidents/{incident_id}/history")
-    def incident_history(incident_id: str, session: Session = Depends(db_session)) -> list[dict]:
+    def incident_history(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         _require_incident(session, incident_id)
         rows = session.scalars(select(IncidentMemoryRow).where(IncidentMemoryRow.incident_id == incident_id)).all()
         return [_row_dict(row) for row in rows]
 
+    def _decide(session, incident_id, request, decision_type, principal, idempotency_key) -> DecisionResponse:
+        try:
+            result = HumanDecisionService(session, get_settings()).decide(
+                principal=principal,
+                incident_id=incident_id,
+                strategy_id=request.strategy_id,
+                decision=decision_type,
+                expected_revision=request.revision,
+                expected_content_hash=request.content_hash,
+                reason=request.reason,
+                idempotency_key=request.idempotency_key or idempotency_key,
+                acknowledged_uncertainties=request.acknowledged_uncertainties,
+                request_id=request_id_var.get(),
+            )
+        except DecisionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return DecisionResponse.model_validate(result.__dict__)
+
     @application.post("/incidents/{incident_id}/approve", response_model=DecisionResponse)
-    def approve(incident_id: str, request: DecisionRequest, session: Session = Depends(db_session)) -> DecisionResponse:
-        return _decision(session, incident_id, request, DecisionType.APPROVE)
+    def approve(
+        incident_id: str,
+        request: DecisionRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
+        session: Session = Depends(db_session),
+        principal: Principal = can_decide,
+    ) -> DecisionResponse:
+        return _decide(session, incident_id, request, DecisionType.APPROVE, principal, idempotency_key)
 
     @application.post("/incidents/{incident_id}/reject", response_model=DecisionResponse)
-    def reject(incident_id: str, request: DecisionRequest, session: Session = Depends(db_session)) -> DecisionResponse:
-        if not request.reason:
-            raise HTTPException(status_code=422, detail="rejection reason is required")
-        return _decision(session, incident_id, request, DecisionType.REJECT)
+    def reject(
+        incident_id: str,
+        request: DecisionRequest,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
+        session: Session = Depends(db_session),
+        principal: Principal = can_decide,
+    ) -> DecisionResponse:
+        return _decide(session, incident_id, request, DecisionType.REJECT, principal, idempotency_key)
+
+    @application.get("/incidents/{incident_id}/strategies/{strategy_id}")
+    def strategy_detail(incident_id: str, strategy_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
+        _require_incident(session, incident_id)
+        row = session.get(RecoveryStrategyRow, strategy_id)
+        if row is None or row.incident_id != incident_id:
+            raise HTTPException(status_code=404, detail="strategy revision not found")
+        revisions = session.scalars(
+            select(RecoveryStrategyRow)
+            .where(RecoveryStrategyRow.incident_id == incident_id, RecoveryStrategyRow.strategy_key == row.strategy_key)
+            .order_by(RecoveryStrategyRow.revision)
+        ).all() if row.strategy_key else [row]
+        decisions = session.scalars(select(HumanDecisionRow).where(HumanDecisionRow.strategy_id == strategy_id)).all()
+        return {
+            **_row_dict(row),
+            "revision_history": [
+                {"strategy_id": item.strategy_id, "revision": item.revision, "approval_status": item.approval_status,
+                 "content_hash": item.content_hash, "created_at": item.created_at, "invalidated_reason": item.invalidated_reason}
+                for item in revisions
+            ],
+            "decisions": [_row_dict(item) for item in decisions],
+        }
+
+    @application.post("/incidents/{incident_id}/strategies", status_code=status.HTTP_201_CREATED)
+    def propose_strategy(
+        incident_id: str, proposal: StrategyProposalRequest,
+        session: Session = Depends(db_session), principal: Principal = can_revise,
+    ) -> dict:
+        _require_incident(session, incident_id)
+        GuardrailService.require_safe_text(proposal.model_dump_json())
+        try:
+            result = AnalysisService(session, get_settings()).revalidate(
+                incident_id, principal=principal,
+                extra_proposals=[ProposedStrategy(
+                    strategy_type=proposal.strategy_type, allocations=proposal.allocations,
+                    rationale=proposal.rationale, assumptions=proposal.assumptions,
+                )],
+                reason=f"analyst proposal by {principal.display_name}",
+            )
+        except AnalysisConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        record_audit(session, user_id=principal.user_id, role=principal.role.value, action="strategy.propose",
+                     outcome="ALLOWED", target=incident_id, detail={"workflow_run_id": result["workflow_run_id"]},
+                     request_id=request_id_var.get())
+        return result
+
+    @application.get("/incidents/{incident_id}/assumptions")
+    def get_assumptions(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> dict:
+        _require_incident(session, incident_id)
+        return AnalysisService(session, get_settings()).current_assumptions(incident_id)
+
+    @application.put("/incidents/{incident_id}/assumptions")
+    def put_assumptions(
+        incident_id: str, request: AssumptionsRequest,
+        session: Session = Depends(db_session), principal: Principal = can_assume,
+    ) -> dict:
+        _require_incident(session, incident_id)
+        service = AnalysisService(session, get_settings())
+        try:
+            changed = service.set_assumptions(incident_id, request.assumptions, principal=principal, reason=request.reason)
+            revalidation = service.revalidate(incident_id, principal=principal, reason="assumptions changed") if request.revalidate else None
+        except AnalysisConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**changed, "revalidation": revalidation}
+
+    @application.post("/incidents/{incident_id}/sensitivity")
+    def sensitivity(
+        incident_id: str, request: SensitivityRequest,
+        session: Session = Depends(db_session), principal: Principal = can_analyze,
+    ) -> dict:
+        _require_incident(session, incident_id)
+        service = AnalysisService(session, get_settings())
+        result = service.sensitivity(incident_id, request.overrides, principal=principal)
+        if request.apply:
+            if not principal.can(Permission.MANAGE_ASSUMPTIONS):
+                raise HTTPException(status_code=403, detail="applying assumptions requires manage_assumptions")
+            if not request.reason:
+                raise HTTPException(status_code=422, detail="a reason is required to apply assumptions")
+            from app.services.analysis import merge_assumptions
+            from app.services.scenario_inputs import ScenarioInputLoader
+
+            base = ScenarioInputLoader(session, get_settings()).load(incident_id).assumptions
+            try:
+                changed = service.set_assumptions(
+                    incident_id, merge_assumptions(base, request.overrides), principal=principal, reason=request.reason,
+                )
+                result["applied"] = {**changed, "revalidation": service.revalidate(
+                    incident_id, principal=principal, reason="sensitivity scenario applied",
+                )}
+            except AnalysisConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return result
+
+    @application.get("/audit-log")
+    def audit_log(limit: int = 200, session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
+        from app.database.tables import AuditLogRow
+
+        rows = session.scalars(select(AuditLogRow).order_by(AuditLogRow.audit_id.desc()).limit(min(max(limit, 1), 1000))).all()
+        return [_row_dict(row) for row in rows]
 
     @application.get("/incidents/{incident_id}/report", response_model=IncidentReportResponse)
-    def report(incident_id: str, session: Session = Depends(db_session)) -> IncidentReportResponse:
+    def report(incident_id: str, session: Session = Depends(db_session), principal: Principal = can_read) -> IncidentReportResponse:
         incident = _require_incident(session, incident_id)
         risk = session.scalar(select(RiskAssessmentRow).where(RiskAssessmentRow.incident_id == incident_id).order_by(RiskAssessmentRow.assessed_at.desc()))
         strategies = session.scalars(select(RecoveryStrategyRow).where(RecoveryStrategyRow.incident_id == incident_id)).all()
@@ -395,19 +719,19 @@ def create_app(database_url: str | None = None) -> FastAPI:
         )
 
     @application.get("/evaluations")
-    def evaluations(session: Session = Depends(db_session)) -> list[dict]:
+    def evaluations(session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         rows = session.scalars(select(EvaluationRunRow).order_by(EvaluationRunRow.started_at.desc())).all()
         return [_row_dict(row) for row in rows]
 
     @application.get("/security/events")
-    def security_events(session: Session = Depends(db_session)) -> list[dict]:
+    def security_events(session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         rows = session.scalars(
             select(SecurityEventRow).order_by(SecurityEventRow.created_at.desc())
         ).all()
         return [_row_dict(row) for row in rows]
 
     @application.get("/system/compliance", response_model=ComplianceResponse)
-    def compliance(request: Request, session: Session = Depends(db_session)) -> ComplianceResponse:
+    def compliance(request: Request, session: Session = Depends(db_session), principal: Principal = can_read) -> ComplianceResponse:
         settings = get_settings()
         workflow_count = len(session.scalars(select(WorkflowRunRow)).all())
         agent_event_count = len(session.scalars(select(AgentRunRow)).all())
@@ -441,14 +765,14 @@ def create_app(database_url: str | None = None) -> FastAPI:
         )
 
     @application.get("/suppliers")
-    def suppliers(component_id: str | None = None, session: Session = Depends(db_session)) -> list[dict]:
+    def suppliers(component_id: str | None = None, session: Session = Depends(db_session), principal: Principal = can_read) -> list[dict]:
         statement = select(SupplierRow)
         if component_id:
             statement = statement.where(SupplierRow.component_id == component_id)
         return [_row_dict(row) for row in session.scalars(statement.order_by(SupplierRow.supplier_id))]
 
     @application.post("/evaluations/run", status_code=status.HTTP_201_CREATED)
-    def run_evaluations(session: Session = Depends(db_session)) -> dict:
+    def run_evaluations(session: Session = Depends(db_session), principal: Principal = can_analyze) -> dict:
         row = EvaluationRunner(session, get_settings()).run()
         return _row_dict(row)
 
@@ -458,19 +782,6 @@ def create_app(database_url: str | None = None) -> FastAPI:
         name="dashboard",
     )
     return application
-
-
-def _decision(session: Session, incident_id: str, request: DecisionRequest, decision_type: DecisionType) -> DecisionResponse:
-    try:
-        decision = HumanDecision(
-            incident_id=incident_id, strategy_id=request.strategy_id, decision=decision_type,
-            decided_by=request.decided_by, reason=request.reason,
-        )
-        return DecisionResponse.model_validate(HumanDecisionService(session).record(decision).__dict__)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except DecisionConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _require_incident(session: Session, incident_id: str) -> IncidentRow:

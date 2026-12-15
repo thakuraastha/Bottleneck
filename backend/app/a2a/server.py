@@ -15,6 +15,7 @@ from app.a2a.contracts import (
     SupplierResearchA2ARequest,
     SupplierResearchA2AResponse,
 )
+from app.a2a.auth import A2AServiceAuthMiddleware
 from app.config import get_settings
 from app.crews import CrewProgressRecorder, SupplierResearchCrewAdapter
 from app.database import build_engine, session_factory
@@ -134,10 +135,11 @@ def build_a2a_app(
         agent_executor=CrewAISupplierAgentExecutor(adapter),
         task_store=InMemoryTaskStore(),
     )
-    return A2AStarletteApplication(
+    application = A2AStarletteApplication(
         agent_card=agent_card(resolved_url),
         http_handler=handler,
     ).build()
+    return A2AServiceAuthMiddleware(application)
 
 
 app = build_a2a_app()

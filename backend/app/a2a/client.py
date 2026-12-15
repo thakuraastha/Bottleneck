@@ -11,6 +11,7 @@ from app.a2a.contracts import (
     SupplierResearchA2ARequest,
     SupplierResearchA2AResponse,
 )
+from app.a2a.auth import service_token
 from app.config import get_settings
 
 
@@ -37,6 +38,7 @@ class SupplierResearchA2AClient:
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds,
             transport=self.transport,
+            headers={"Authorization": f"Bearer {service_token()}"},
         ) as http_client:
             client = await ClientFactory.connect(
                 self.base_url,

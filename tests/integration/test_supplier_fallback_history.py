@@ -103,7 +103,8 @@ def test_supplier_a_failure_offers_full_and_split_choices(tmp_path: Path) -> Non
     assert choices["SPLIT_ORDER"] == {"SUP-B", "SUP-C"}
 
 
-def test_merge_discards_model_plan_that_reuses_failed_supplier() -> None:
+def test_merge_keeps_model_plan_that_reuses_failed_supplier_for_visible_rejection() -> None:
+    """Model proposals are never silently dropped; deterministic validation rejects them visibly."""
     model_plan = RecoveryPlanningOutput(
         incident_id="INC-B",
         proposals=[
@@ -122,19 +123,47 @@ def test_merge_discards_model_plan_that_reuses_failed_supplier() -> None:
         proposals=[
             ProposedStrategy(
                 strategy_type="FULL_SWITCH",
-                allocations=[
-                    ProposedAllocation(supplier_id="SUP-C", quantity=1000),
-                ],
+                allocations=[ProposedAllocation(supplier_id="SUP-C", quantity=1000)],
                 rationale="Qualified replacement supplier.",
             )
         ],
     )
 
-    merged = IncidentWorkflowService._merge_recovery_plans(
-        model_plan,
-        deterministic_plan,
-        disallowed_supplier_ids={"SUP-A", "SUP-B"},
-    )
+    proposals, origins = IncidentWorkflowService._merge_with_origins(model_plan, "model", deterministic_plan)
 
-    assert len(merged.proposals) == 1
-    assert merged.proposals[0].allocations[0].supplier_id == "SUP-C"
+    assert [p.strategy_type for p in proposals] == ["PARTIAL_SWITCH", "FULL_SWITCH"]
+    assert origins == ["model", "deterministic_planner"]
+
+
+def test_failed_supplier_proposal_is_rejected_by_feasibility(tmp_path: Path) -> None:
+    from app.services import StrategyPipeline
+
+    url = f"sqlite:///{tmp_path / 'failed-supplier.db'}"
+    seed(database_url=url, data_dir=ROOT / "data")
+    engine = build_engine(url)
+    sessions = session_factory(engine)
+    now = datetime.now(timezone.utc)
+    with sessions.begin() as session:
+        for incident_id, supplier in (("INC-A", "SUP-A"), ("INC-B", "SUP-B")):
+            session.add(IncidentRow(
+                incident_id=incident_id, title=f"{supplier} failed", description="Capacity failure",
+                event_type="SUPPLIER_CAPACITY_FAILURE", status="NEW", supplier_id=supplier,
+                component_id="MOTOR-X7", order_id="PO-X7-1001", detected_at=now, created_at=now, updated_at=now,
+            ))
+    with sessions() as session:
+        result = StrategyPipeline(session, Settings(database_url=url)).evaluate(
+            incident=session.get(IncidentRow, "INC-B"),
+            proposals=[ProposedStrategy(
+                strategy_type="SPLIT_ORDER",
+                allocations=[ProposedAllocation(supplier_id="SUP-A", quantity=750),
+                             ProposedAllocation(supplier_id="SUP-D", quantity=250)],
+                rationale="reuses failed SUP-A",
+            )],
+            evidence_ids=[],
+            origins=["model"],
+        )
+    item = result.evaluated[0]
+    assert item.feasibility.status.value == "INFEASIBLE"
+    assert any(v.name == "supplier_not_failed" and v.entity == "SUP-A" for v in item.feasibility.violations)
+    assert result.no_feasible_strategy is True
+    engine.dispose()

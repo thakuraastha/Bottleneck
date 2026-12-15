@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -141,14 +142,58 @@ class IncidentRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+ACTIVE_RUN_STATUSES = ("QUEUED", "RUNNING")
+
+
 class WorkflowRunRow(Base):
     __tablename__ = "workflow_runs"
+    __table_args__ = (
+        # At most one queued/running run per incident, enforced by the database.
+        Index(
+            "ux_workflow_runs_one_active_per_incident",
+            "incident_id",
+            unique=True,
+            sqlite_where=text("status IN ('QUEUED','RUNNING')"),
+            postgresql_where=text("status IN ('QUEUED','RUNNING')"),
+        ),
+    )
 
     workflow_run_id: Mapped[str] = mapped_column(String, primary_key=True)
     incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.incident_id"), index=True)
     status: Mapped[str] = mapped_column(String, nullable=False)
     state: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    idempotency_key: Mapped[str | None] = mapped_column(String, unique=True)
+    mode: Mapped[str | None] = mapped_column(String)
+    requested_by: Mapped[str | None] = mapped_column(String)
+    attempt: Mapped[int | None] = mapped_column(Integer, default=1)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_requested: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    input_version: Mapped[str | None] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class WorkflowStageRow(Base):
+    """Durable checkpoint for one workflow stage."""
+
+    __tablename__ = "workflow_stages"
+    __table_args__ = (UniqueConstraint("workflow_run_id", "stage_name"),)
+
+    stage_id: Mapped[str] = mapped_column(String, primary_key=True)
+    workflow_run_id: Mapped[str] = mapped_column(ForeignKey("workflow_runs.workflow_run_id"), index=True)
+    stage_name: Mapped[str] = mapped_column(String, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_kind: Mapped[str | None] = mapped_column(String)
+    depends_on: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    input_hash: Mapped[str | None] = mapped_column(String)
+    inputs: Mapped[dict | None] = mapped_column(JSON)
+    outputs: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -190,6 +235,7 @@ class EvidenceRow(Base):
 
     evidence_id: Mapped[str] = mapped_column(String, primary_key=True)
     incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.incident_id"), index=True)
+    workflow_run_id: Mapped[str | None] = mapped_column(String, index=True)
     evidence_type: Mapped[str] = mapped_column(String, nullable=False)
     field: Mapped[str] = mapped_column(String, nullable=False)
     value: Mapped[dict] = mapped_column(JSON, nullable=False)
@@ -226,6 +272,7 @@ class RiskAssessmentRow(Base):
 
     assessment_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.incident_id"), index=True)
+    workflow_run_id: Mapped[str | None] = mapped_column(String, index=True)
     delivery_score: Mapped[float] = mapped_column(Float, nullable=False)
     inventory_score: Mapped[float] = mapped_column(Float, nullable=False)
     financial_score: Mapped[float] = mapped_column(Float, nullable=False)
@@ -248,6 +295,13 @@ class SupplierCandidateRow(Base):
 
 
 class RecoveryStrategyRow(Base):
+    """One immutable revision of a recovery strategy.
+
+    ``strategy_id`` identifies this exact revision. ``strategy_key`` is the
+    stable strategy identifier shared by every revision of the same strategy.
+    ``revision_number`` is kept for compatibility and records the planning round.
+    """
+
     __tablename__ = "recovery_strategies"
 
     strategy_id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -257,6 +311,21 @@ class RecoveryStrategyRow(Base):
     strategy_data: Mapped[dict] = mapped_column(JSON, nullable=False)
     revision_number: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    strategy_key: Mapped[str | None] = mapped_column(String, index=True)
+    revision: Mapped[int | None] = mapped_column(Integer)
+    content_hash: Mapped[str | None] = mapped_column(String)
+    input_version: Mapped[str | None] = mapped_column(String)
+    constraint_version: Mapped[str | None] = mapped_column(String)
+    assumption_version: Mapped[int | None] = mapped_column(Integer)
+    evidence_refs: Mapped[list | None] = mapped_column(JSON)
+    approval_status: Mapped[str | None] = mapped_column(String, index=True)
+    feasibility_status: Mapped[str | None] = mapped_column(String)
+    feasibility: Mapped[dict | None] = mapped_column(JSON)
+    provenance: Mapped[dict | None] = mapped_column(JSON)
+    explanation: Mapped[dict | None] = mapped_column(JSON)
+    created_by: Mapped[str | None] = mapped_column(String)
+    supersedes_strategy_id: Mapped[str | None] = mapped_column(String)
+    invalidated_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class StrategyEvaluationRow(Base):
@@ -305,6 +374,15 @@ class HumanDecisionRow(Base):
     decided_by: Mapped[str] = mapped_column(String, nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_by_user_id: Mapped[str | None] = mapped_column(String, index=True)
+    decided_by_role: Mapped[str | None] = mapped_column(String)
+    strategy_key: Mapped[str | None] = mapped_column(String)
+    strategy_revision: Mapped[int | None] = mapped_column(Integer)
+    content_hash: Mapped[str | None] = mapped_column(String)
+    input_version: Mapped[str | None] = mapped_column(String)
+    idempotency_key: Mapped[str | None] = mapped_column(String, unique=True)
+    acknowledged_uncertainties: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str | None] = mapped_column(String)
 
 
 class ExecutionPlanRow(Base):
@@ -315,6 +393,11 @@ class ExecutionPlanRow(Base):
     strategy_id: Mapped[str] = mapped_column(String, index=True)
     plan_data: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str | None] = mapped_column(String)
+    content_hash: Mapped[str | None] = mapped_column(String)
+    approval_decision_id: Mapped[int | None] = mapped_column(Integer)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class IncidentOutcomeRow(Base):
@@ -336,3 +419,76 @@ class EvaluationRunRow(Base):
     metrics: Mapped[dict] = mapped_column(JSON, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserRow(Base):
+    __tablename__ = "users"
+
+    user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AuthTokenRow(Base):
+    """Session or service token. Only a SHA-256 digest of the token is stored."""
+
+    __tablename__ = "auth_tokens"
+
+    token_id: Mapped[str] = mapped_column(String, primary_key=True)
+    token_digest: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id"), index=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditLogRow(Base):
+    """Append-only record of authenticated, state-changing actions."""
+
+    __tablename__ = "audit_log"
+
+    audit_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(String, index=True)
+    actor_role: Mapped[str | None] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+    target: Mapped[str | None] = mapped_column(String, index=True)
+    detail: Mapped[dict | None] = mapped_column(JSON)
+    request_id: Mapped[str | None] = mapped_column(String)
+
+
+class AssumptionSetRow(Base):
+    """Versioned analyst assumptions that override persisted scenario inputs."""
+
+    __tablename__ = "assumption_sets"
+    __table_args__ = (UniqueConstraint("incident_id", "version"),)
+
+    assumption_set_id: Mapped[str] = mapped_column(String, primary_key=True)
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.incident_id"), index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    assumptions: Mapped[dict] = mapped_column(JSON, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SensitivityRunRow(Base):
+    __tablename__ = "sensitivity_runs"
+
+    sensitivity_run_id: Mapped[str] = mapped_column(String, primary_key=True)
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.incident_id"), index=True)
+    requested_by: Mapped[str] = mapped_column(String, nullable=False)
+    overrides: Mapped[dict] = mapped_column(JSON, nullable=False)
+    result: Mapped[dict] = mapped_column(JSON, nullable=False)
+    applied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
