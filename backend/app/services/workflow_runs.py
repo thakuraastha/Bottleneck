@@ -649,9 +649,9 @@ class IncidentWorkflowService:
                 primary_drivers=[
                     f"Deterministic severity is {risk['severity']}",
                     f"Projected shortage is {facts['simulation_summary']['total_shortage_quantity']} units",
-                ],
-                secondary_consequences=[f"Modeled downtime is {facts['simulation_summary']['estimated_downtime_days']} days"],
-                unresolved_uncertainties=[],
+                ] if risk else ["Risk could not be scored: mandatory data is missing"],
+                secondary_consequences=[f"Modeled downtime is {facts['simulation_summary']['estimated_downtime_days']} days"] if risk else [],
+                unresolved_uncertainties=list(facts.get("insufficient_data") or []),
                 narrative="Deterministic risk results were preserved and routed to recovery planning.",
                 evidence_ids=evidence_ids,
                 deterministic_score_unchanged=True,
@@ -771,7 +771,11 @@ class IncidentWorkflowService:
             "progress_percent": 100,
             "conditional_routing": routing,
             "recommended_strategy_id": validation.get("recommended_strategy_id"),
-            "outcome": "RECOMMENDATION_READY" if passed else ("NO_FEASIBLE_STRATEGY" if no_feasible else "REVIEW_FAILED"),
+            "outcome": "RECOMMENDATION_READY" if passed else (
+                "INSUFFICIENT_DATA" if facts.get("insufficient_data") else
+                "NO_FEASIBLE_STRATEGY" if no_feasible else "REVIEW_FAILED"
+            ),
+            "insufficient_data": facts.get("insufficient_data") or [],
             "no_feasible_reason": validation.get("no_feasible_reason"),
             "input_version": validation.get("input_version"),
             "active_model": ctx.active_model,
@@ -827,8 +831,23 @@ class IncidentWorkflowService:
                 confidence_if_inferred=item.confidence_if_inferred,
             ))
         simulation = self._simulate(session, incident)
+        order = session.get(PurchaseOrderRow, incident.order_id) if incident.order_id else None
+        required_quantity = max(0, order.ordered_quantity - order.received_quantity) if order else 0
         if simulation is None:
-            raise ValueError("incident lacks component/order data needed for simulation")
+            # Mandatory inputs are missing: record that explicitly instead of guessing a risk.
+            return {
+                "evidence_ids": evidence_ids,
+                "required_quantity": required_quantity,
+                "risk_assessment": None,
+                "simulation_summary": None,
+                "insufficient_data": ["inventory or order data needed for the supply simulation"],
+                "routing": {
+                    "should_run": True, "branch": "ALTERNATIVE_RESEARCH",
+                    "reason": "mandatory data missing; supplier research continues for manual review",
+                    "evaluated_values": {},
+                },
+                "unresolved_conflicts": aggregation.unresolved_conflicts,
+            }
         tools = SupplyChainTools(session)
         shipments = tools.get_shipments(incident.order_id)
         delay_days = max((tools.calculate_delay_days(row) for row in shipments), default=0)
@@ -842,8 +861,6 @@ class IncidentWorkflowService:
         )
         session.add(RiskAssessmentRow(**risk.model_dump(mode="python"), workflow_run_id=workflow_run_id))
         routing = ConditionalRouter(medium_risk_enabled=self.settings.medium_risk_alternative_research).decide(risk, simulation)
-        order = session.get(PurchaseOrderRow, incident.order_id)
-        required_quantity = max(0, order.ordered_quantity - order.received_quantity) if order else 0
         return {
             "evidence_ids": evidence_ids,
             "required_quantity": required_quantity,
@@ -1253,14 +1270,16 @@ class IncidentWorkflowService:
             tools = SupplyChainTools(session)
             supplier = tools.get_supplier(supplier_id)
             shipments = tools.get_shipments(order_id)
-            inventory = tools.get_inventory(component_id)
+            try:
+                inventory = tools.get_inventory(component_id)
+            except LookupError:
+                inventory = []
             production = tools.get_production_requirements(component_id)
             incident = session.get(IncidentRow, incident_id)
             if incident is None:
                 raise LookupError(f"incident not found: {incident_id}")
             simulation = self._simulate(session, incident)
-            if simulation is None:
-                raise ValueError("incident lacks component/order data needed for simulation")
+            missing = [] if simulation is not None else ["inventory records for " + component_id]
             source_supplier = SourceReference(
                 source_system="synthetic_supplier_database",
                 source_record_id=supplier_id,
@@ -1337,15 +1356,19 @@ class IncidentWorkflowService:
                     tool_calls_used=["get_order_shipments"],
                 ).model_dump(mode="json"),
                 "investigation_inventory": InventoryInvestigation(
-                    summary="Inventory and supply projection calculated from persisted records.",
+                    summary=(
+                        "Inventory and supply projection calculated from persisted records."
+                        if simulation is not None else
+                        "Inventory records are missing; no supply projection was produced."
+                    ),
                     component_id=component_id,
                     on_hand_quantity=sum(row.on_hand_quantity for row in inventory),
                     reserved_quantity=sum(row.reserved_quantity for row in inventory),
                     available_quantity=available,
                     safety_stock=safety_stock,
-                    first_safety_stock_breach_date=simulation.first_safety_stock_breach_date,
-                    first_shortage_date=simulation.first_actual_shortage_date,
-                    total_shortage_quantity=simulation.total_shortage_quantity,
+                    first_safety_stock_breach_date=simulation.first_safety_stock_breach_date if simulation else None,
+                    first_shortage_date=simulation.first_actual_shortage_date if simulation else None,
+                    total_shortage_quantity=simulation.total_shortage_quantity if simulation else 0,
                     calculated_facts=[
                         InvestigationFact(
                             field="total_shortage_quantity",
@@ -1353,7 +1376,8 @@ class IncidentWorkflowService:
                             unit="units",
                             source=source_inventory,
                         )
-                    ],
+                    ] if simulation else [],
+                    missing_data=missing,
                     tool_calls_used=["get_component_inventory", "project_component_supply"],
                 ).model_dump(mode="json"),
                 "investigation_production": ProductionInvestigation(
@@ -1364,8 +1388,8 @@ class IncidentWorkflowService:
                         row.planned_daily_output * row.component_units_per_product
                         for row in production
                     ),
-                    estimated_downtime_days=simulation.estimated_downtime_days,
-                    estimated_financial_exposure=simulation.financial_exposure,
+                    estimated_downtime_days=simulation.estimated_downtime_days if simulation else 0.0,
+                    estimated_financial_exposure=simulation.financial_exposure if simulation else 0.0,
                     calculated_facts=[
                         InvestigationFact(
                             field="financial_exposure",
@@ -1373,7 +1397,8 @@ class IncidentWorkflowService:
                             unit="currency_units",
                             source=source_production,
                         )
-                    ],
+                    ] if simulation else [],
+                    missing_data=missing,
                     tool_calls_used=["get_production_requirements", "project_component_supply"],
                 ).model_dump(mode="json"),
             }
@@ -1554,14 +1579,19 @@ class IncidentWorkflowService:
             session.commit()
 
     def _simulate(self, session: Session, incident: IncidentRow) -> SimulationResult | None:
+        """Return None (never a guess) when mandatory simulation inputs are missing."""
         if not incident.component_id or not incident.order_id:
             return None
         tools = SupplyChainTools(session)
         end = self.simulation_date + timedelta(days=self.horizon_days - 1)
+        try:
+            inventory = tools.get_inventory(incident.component_id)
+        except LookupError:
+            return None
         return SupplySimulator().simulate(
             start_date=self.simulation_date,
             horizon_days=self.horizon_days,
-            inventory=tools.get_inventory(incident.component_id),
+            inventory=inventory,
             demand=tools.get_demand(incident.component_id, self.simulation_date, end),
             shipments=tools.get_shipments(incident.order_id),
             production_requirements=tools.get_production_requirements(

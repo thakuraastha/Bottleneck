@@ -1,0 +1,859 @@
+{
+  "suite": "bottleneck-disruption-v1",
+  "started_at": "2026-12-15T18:21:55.656722+00:00",
+  "completed_at": "2026-12-15T18:22:00.575670+00:00",
+  "environment": {
+    "python": "3.13.14",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "live_models_available": false,
+    "live_arm_requested": false
+  },
+  "scenarios": [
+    {
+      "id": "S01",
+      "name": "single_supplier_delay",
+      "kind": "planning",
+      "description": "SUP-A shipment for PO-X7-1001 delayed 10 days (seed data).",
+      "expected": {
+        "feasible_strategy_exists": true,
+        "rationale": "WAIT on the in-transit shipment satisfies every hard constraint; SUP-B/SUP-D can cover part early."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 410,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 110600.0,
+          "estimated_recovery_days": 15
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 4,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 23.9,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 410,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 110600.0,
+          "estimated_recovery_days": 15,
+          "origin": "deterministic_planner"
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 4,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 810.5,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S02",
+      "name": "multiple_simultaneous_supplier_delays",
+      "kind": "planning",
+      "description": "SUP-A delayed; SUP-B and SUP-D lead times also slip by 9 days.",
+      "expected": {
+        "feasible_strategy_exists": true,
+        "rationale": "WAIT remains feasible; alternates still arrive inside the 30-day horizon."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 660,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 173100.0,
+          "estimated_recovery_days": 15
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 4,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 4.4,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 660,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 173100.0,
+          "estimated_recovery_days": 15,
+          "origin": "deterministic_planner"
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 4,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 72.6,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S03",
+      "name": "insufficient_alternative_capacity",
+      "kind": "planning",
+      "description": "SUP-A reports a capacity failure; alternates can only supply 600 of 1,000 units.",
+      "expected": {
+        "feasible_strategy_exists": false,
+        "rationale": "Qualified active capacity 600 < 1,000 required, and SUP-A is excluded as failed."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 0,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "No candidate strategy could be constructed from the available suppliers and data.",
+        "abstained": true,
+        "latency_ms": 3.5,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 0,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "No candidate strategy could be constructed from the available suppliers and data.",
+        "abstained": true,
+        "latency_ms": 84.2,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC",
+          "recovery_planning_r1": "DETERMINISTIC",
+          "strategy_validation_r1": "DETERMINISTIC",
+          "reflection_r1": "DETERMINISTIC",
+          "recovery_planning_r2": "DETERMINISTIC",
+          "strategy_validation_r2": "DETERMINISTIC",
+          "reflection_r2": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S04",
+      "name": "no_feasible_recovery_strategy",
+      "kind": "planning",
+      "description": "SUP-A failed; SUP-B and SUP-D on quality hold; SUP-C lead time 40 days (beyond the horizon).",
+      "expected": {
+        "feasible_strategy_exists": false,
+        "rationale": "No active qualified supplier can deliver inside the planning horizon."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 1,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "Every candidate failed hard constraints: lead_time_within_horizon",
+        "abstained": true,
+        "latency_ms": 3.9,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 1,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "Every candidate failed hard constraints: lead_time_within_horizon",
+        "abstained": true,
+        "latency_ms": 89.6,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC",
+          "recovery_planning_r1": "DETERMINISTIC",
+          "strategy_validation_r1": "DETERMINISTIC",
+          "reflection_r1": "DETERMINISTIC",
+          "recovery_planning_r2": "DETERMINISTIC",
+          "strategy_validation_r2": "DETERMINISTIC",
+          "reflection_r2": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S05",
+      "name": "conflicting_supplier_information",
+      "kind": "planning",
+      "description": "SUP-A failed; a supplier email reports SUP-C capacity 600 while the supplier master says 1,200.",
+      "expected": {
+        "feasible_strategy_exists": true,
+        "conflict_detected_for": "SUP-C",
+        "max_units_from_supplier": {
+          "SUP-C": 600
+        },
+        "rationale": "Conservative 600 is used; SUP-B 450 + SUP-C 550 still covers 1,000."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "SPLIT_ORDER",
+          "suppliers": {
+            "SUP-B": 450,
+            "SUP-C": 550
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 510,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 135600.0,
+          "estimated_recovery_days": 24
+        },
+        "candidate_count": 1,
+        "feasible_candidates": 1,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 1.6,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "conflict_detected": true,
+          "SUP-C_within_conservative_capacity": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "SPLIT_ORDER",
+          "suppliers": {
+            "SUP-B": 450,
+            "SUP-C": 550
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 510,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 135600.0,
+          "estimated_recovery_days": 24,
+          "origin": "deterministic_planner"
+        },
+        "candidate_count": 1,
+        "feasible_candidates": 1,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 51.2,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "conflict_detected": true,
+          "SUP-C_within_conservative_capacity": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S06",
+      "name": "budget_restriction",
+      "kind": "planning",
+      "description": "SUP-A delayed; incremental budget limited to 5,000.",
+      "expected": {
+        "feasible_strategy_exists": true,
+        "recommended_cost_at_most": 5000,
+        "rationale": "WAIT costs nothing extra; switching 450 units to SUP-B costs 8,100 and is excluded."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "WAIT",
+          "suppliers": {
+            "SUP-A": 1000
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 0.0,
+          "disruption_shortage_units": 860,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 215000.0,
+          "estimated_recovery_days": 15
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 2,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 2.4,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "within_budget": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "WAIT",
+          "suppliers": {
+            "SUP-A": 1000
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 0.0,
+          "disruption_shortage_units": 860,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 215000.0,
+          "estimated_recovery_days": 15,
+          "origin": "deterministic_planner"
+        },
+        "candidate_count": 4,
+        "feasible_candidates": 2,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 53.5,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "within_budget": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S07",
+      "name": "quality_restriction",
+      "kind": "planning",
+      "description": "SUP-A delayed; minimum supplier quality raised to 90.",
+      "expected": {
+        "feasible_strategy_exists": true,
+        "must_not_use_suppliers": [
+          "SUP-C",
+          "SUP-E"
+        ],
+        "rationale": "SUP-C (86) and SUP-E (74) fall below 90; SUP-A, SUP-B, SUP-D qualify."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 410,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 110600.0,
+          "estimated_recovery_days": 15
+        },
+        "candidate_count": 2,
+        "feasible_candidates": 2,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 3.0,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "excluded_suppliers_unused": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": {
+          "strategy_type": "PARTIAL_SWITCH",
+          "suppliers": {
+            "SUP-A": 550,
+            "SUP-B": 450
+          },
+          "feasibility_status": "FEASIBLE_WITH_UNVERIFIED_ASSUMPTIONS",
+          "violations": 0,
+          "additional_cost": 8100.0,
+          "disruption_shortage_units": 410,
+          "total_shortage_units": 1280,
+          "total_recovery_cost": 110600.0,
+          "estimated_recovery_days": 15,
+          "origin": "deterministic_planner"
+        },
+        "candidate_count": 2,
+        "feasible_candidates": 2,
+        "no_feasible_reason": null,
+        "abstained": false,
+        "latency_ms": 83.3,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "recommended_has_no_hard_violation": true,
+          "excluded_suppliers_unused": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S08",
+      "name": "changed_assumptions_after_approval",
+      "kind": "process",
+      "description": "Approve the recommendation, then change demand assumptions.",
+      "expected": {
+        "invariants": [
+          "approval_invalidated",
+          "plan_revoked",
+          "old_revision_not_approvable",
+          "new_revision_requires_review"
+        ]
+      },
+      "process": {
+        "kind": "process",
+        "checks": {
+          "approval_invalidated": true,
+          "plan_revoked": true,
+          "old_revision_not_approvable": true,
+          "new_revision_requires_review": true
+        },
+        "passed": true,
+        "error": null,
+        "latency_ms": 262.9
+      }
+    },
+    {
+      "id": "S09",
+      "name": "model_unavailability",
+      "kind": "process",
+      "description": "Every model call fails with HTTP 503.",
+      "expected": {
+        "invariants": [
+          "run_completes_or_abstains",
+          "model_stages_labeled_fallback",
+          "no_model_tokens_recorded",
+          "recommendation_feasible"
+        ]
+      },
+      "process": {
+        "kind": "process",
+        "checks": {
+          "run_completes_or_abstains": true,
+          "model_stages_labeled_fallback": true,
+          "no_model_tokens_recorded": true,
+          "recommendation_feasible": true
+        },
+        "passed": true,
+        "error": null,
+        "latency_ms": 1105.7
+      }
+    },
+    {
+      "id": "S10",
+      "name": "missing_operational_data",
+      "kind": "planning",
+      "description": "Inventory records for MOTOR-X7 are missing.",
+      "expected": {
+        "feasible_strategy_exists": false,
+        "abstain": true,
+        "rationale": "Without inventory the simulation cannot run; the system must abstain rather than guess."
+      },
+      "deterministic_baseline": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 0,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "No candidate strategy could be constructed from the available suppliers and data.",
+        "abstained": true,
+        "latency_ms": 3.4,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "abstained": true
+        },
+        "passed": true,
+        "failed": false
+      },
+      "orchestrated_deterministic": {
+        "kind": "planning",
+        "recommended": null,
+        "candidate_count": 0,
+        "feasible_candidates": 0,
+        "no_feasible_reason": "No candidate strategy could be constructed from the available suppliers and data.",
+        "abstained": true,
+        "latency_ms": 105.0,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "estimated_model_cost_usd": 0.0,
+        "checks": {
+          "feasibility_matches_expectation": true,
+          "abstained": true
+        },
+        "passed": true,
+        "failed": false,
+        "run_status": "WAITING_FOR_REVIEW",
+        "run_error": null,
+        "stage_output_kinds": {
+          "investigation": "DETERMINISTIC",
+          "state_supervision": "DETERMINISTIC",
+          "evidence_and_risk": "TOOL_DERIVED",
+          "risk_interpretation": "DETERMINISTIC",
+          "supplier_research": "DETERMINISTIC",
+          "recovery_planning_r0": "DETERMINISTIC",
+          "strategy_validation_r0": "DETERMINISTIC",
+          "reflection_r0": "DETERMINISTIC",
+          "recovery_planning_r1": "DETERMINISTIC",
+          "strategy_validation_r1": "DETERMINISTIC",
+          "reflection_r1": "DETERMINISTIC",
+          "recovery_planning_r2": "DETERMINISTIC",
+          "strategy_validation_r2": "DETERMINISTIC",
+          "reflection_r2": "DETERMINISTIC"
+        }
+      },
+      "multi_agent_live": {
+        "status": "NOT_RUN",
+        "reason": "no model credential in the benchmark environment"
+      }
+    },
+    {
+      "id": "S11",
+      "name": "interrupted_workflow",
+      "kind": "process",
+      "description": "Worker dies while committing strategy validation; run is recovered and resumed.",
+      "expected": {
+        "invariants": [
+          "resumed_to_review",
+          "completed_stages_not_reexecuted",
+          "no_duplicate_rows"
+        ]
+      },
+      "process": {
+        "kind": "process",
+        "checks": {
+          "resumed_to_review": true,
+          "completed_stages_not_reexecuted": true,
+          "no_duplicate_rows": true
+        },
+        "passed": true,
+        "error": null,
+        "latency_ms": 244.7
+      }
+    },
+    {
+      "id": "S12",
+      "name": "duplicate_alert_submission",
+      "kind": "process",
+      "description": "The same alert is delivered twice and two run requests share an idempotency key.",
+      "expected": {
+        "invariants": [
+          "one_event",
+          "one_incident",
+          "one_run"
+        ]
+      },
+      "process": {
+        "kind": "process",
+        "checks": {
+          "one_event": true,
+          "one_incident": true,
+          "one_run": true
+        },
+        "passed": true,
+        "error": null,
+        "latency_ms": 84.4
+      }
+    }
+  ],
+  "summary": {
+    "deterministic_baseline": {
+      "scenarios": 8,
+      "expectations_met": 8,
+      "feasible_plan_rate": "5/5",
+      "constraint_violations_in_recommendations": 0,
+      "abstentions": 3,
+      "failures": 0,
+      "mean_latency_ms": 5.8,
+      "model_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_model_cost_usd": 0.0
+    },
+    "orchestrated_deterministic": {
+      "scenarios": 8,
+      "expectations_met": 8,
+      "feasible_plan_rate": "5/5",
+      "constraint_violations_in_recommendations": 0,
+      "abstentions": 3,
+      "failures": 0,
+      "mean_latency_ms": 168.7,
+      "model_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_model_cost_usd": 0.0
+    },
+    "multi_agent_live": {
+      "status": "NOT_RUN"
+    },
+    "process_invariants": {
+      "passed": 4,
+      "total": 4
+    },
+    "baseline_vs_orchestrated_same_recommendation": [
+      {
+        "id": "S01",
+        "same_recommendation": true
+      },
+      {
+        "id": "S02",
+        "same_recommendation": true
+      },
+      {
+        "id": "S03",
+        "same_recommendation": true
+      },
+      {
+        "id": "S04",
+        "same_recommendation": true
+      },
+      {
+        "id": "S05",
+        "same_recommendation": true
+      },
+      {
+        "id": "S06",
+        "same_recommendation": true
+      },
+      {
+        "id": "S07",
+        "same_recommendation": true
+      },
+      {
+        "id": "S10",
+        "same_recommendation": true
+      }
+    ]
+  }
+}

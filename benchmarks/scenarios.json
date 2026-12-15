@@ -1,0 +1,151 @@
+{
+  "suite": "bottleneck-disruption-v1",
+  "defined_before_execution": true,
+  "notes": [
+    "Expected conditions are derived from the source data and policy before running either arm.",
+    "Each scenario runs on a freshly seeded SQLite database built from data/*.csv plus the listed mutations.",
+    "All costs and shortages are simulated estimates, not realized outcomes."
+  ],
+  "scenarios": [
+    {
+      "id": "S01",
+      "name": "single_supplier_delay",
+      "kind": "planning",
+      "description": "SUP-A shipment for PO-X7-1001 delayed 10 days (seed data).",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "expected": {
+        "feasible_strategy_exists": true,
+        "rationale": "WAIT on the in-transit shipment satisfies every hard constraint; SUP-B/SUP-D can cover part early."
+      }
+    },
+    {
+      "id": "S02",
+      "name": "multiple_simultaneous_supplier_delays",
+      "kind": "planning",
+      "description": "SUP-A delayed; SUP-B and SUP-D lead times also slip by 9 days.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "mutations": {"suppliers": {"SUP-B": {"lead_time_days": 13}, "SUP-D": {"lead_time_days": 15, "expedite_lead_time_days": 12}}},
+      "expected": {
+        "feasible_strategy_exists": true,
+        "rationale": "WAIT remains feasible; alternates still arrive inside the 30-day horizon."
+      }
+    },
+    {
+      "id": "S03",
+      "name": "insufficient_alternative_capacity",
+      "kind": "planning",
+      "description": "SUP-A reports a capacity failure; alternates can only supply 600 of 1,000 units.",
+      "incident": {"event_type": "SUPPLIER_CAPACITY_FAILURE", "supplier_id": "SUP-A"},
+      "mutations": {"suppliers": {"SUP-B": {"available_capacity": 200}, "SUP-C": {"available_capacity": 300}, "SUP-D": {"available_capacity": 100}}},
+      "expected": {
+        "feasible_strategy_exists": false,
+        "rationale": "Qualified active capacity 600 < 1,000 required, and SUP-A is excluded as failed."
+      }
+    },
+    {
+      "id": "S04",
+      "name": "no_feasible_recovery_strategy",
+      "kind": "planning",
+      "description": "SUP-A failed; SUP-B and SUP-D on quality hold; SUP-C lead time 40 days (beyond the horizon).",
+      "incident": {"event_type": "SUPPLIER_CAPACITY_FAILURE", "supplier_id": "SUP-A"},
+      "mutations": {"suppliers": {"SUP-B": {"status": "QUALITY_HOLD"}, "SUP-D": {"status": "QUALITY_HOLD"}, "SUP-C": {"lead_time_days": 40}}},
+      "expected": {
+        "feasible_strategy_exists": false,
+        "rationale": "No active qualified supplier can deliver inside the planning horizon."
+      }
+    },
+    {
+      "id": "S05",
+      "name": "conflicting_supplier_information",
+      "kind": "planning",
+      "description": "SUP-A failed; a supplier email reports SUP-C capacity 600 while the supplier master says 1,200.",
+      "incident": {"event_type": "SUPPLIER_CAPACITY_FAILURE", "supplier_id": "SUP-A"},
+      "assumptions": {"reported_supplier_capacity": {"SUP-C": 600}},
+      "expected": {
+        "feasible_strategy_exists": true,
+        "conflict_detected_for": "SUP-C",
+        "max_units_from_supplier": {"SUP-C": 600},
+        "rationale": "Conservative 600 is used; SUP-B 450 + SUP-C 550 still covers 1,000."
+      }
+    },
+    {
+      "id": "S06",
+      "name": "budget_restriction",
+      "kind": "planning",
+      "description": "SUP-A delayed; incremental budget limited to 5,000.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "assumptions": {"budget": 5000},
+      "expected": {
+        "feasible_strategy_exists": true,
+        "recommended_cost_at_most": 5000,
+        "rationale": "WAIT costs nothing extra; switching 450 units to SUP-B costs 8,100 and is excluded."
+      }
+    },
+    {
+      "id": "S07",
+      "name": "quality_restriction",
+      "kind": "planning",
+      "description": "SUP-A delayed; minimum supplier quality raised to 90.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "assumptions": {"minimum_quality": 90},
+      "expected": {
+        "feasible_strategy_exists": true,
+        "must_not_use_suppliers": ["SUP-C", "SUP-E"],
+        "rationale": "SUP-C (86) and SUP-E (74) fall below 90; SUP-A, SUP-B, SUP-D qualify."
+      }
+    },
+    {
+      "id": "S08",
+      "name": "changed_assumptions_after_approval",
+      "kind": "process",
+      "description": "Approve the recommendation, then change demand assumptions.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "expected": {
+        "invariants": ["approval_invalidated", "plan_revoked", "old_revision_not_approvable", "new_revision_requires_review"]
+      }
+    },
+    {
+      "id": "S09",
+      "name": "model_unavailability",
+      "kind": "process",
+      "description": "Every model call fails with HTTP 503.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "expected": {
+        "invariants": ["run_completes_or_abstains", "model_stages_labeled_fallback", "no_model_tokens_recorded", "recommendation_feasible"]
+      }
+    },
+    {
+      "id": "S10",
+      "name": "missing_operational_data",
+      "kind": "planning",
+      "description": "Inventory records for MOTOR-X7 are missing.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "mutations": {"delete_inventory": "MOTOR-X7"},
+      "expected": {
+        "feasible_strategy_exists": false,
+        "abstain": true,
+        "rationale": "Without inventory the simulation cannot run; the system must abstain rather than guess."
+      }
+    },
+    {
+      "id": "S11",
+      "name": "interrupted_workflow",
+      "kind": "process",
+      "description": "Worker dies while committing strategy validation; run is recovered and resumed.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "expected": {
+        "invariants": ["resumed_to_review", "completed_stages_not_reexecuted", "no_duplicate_rows"]
+      }
+    },
+    {
+      "id": "S12",
+      "name": "duplicate_alert_submission",
+      "kind": "process",
+      "description": "The same alert is delivered twice and two run requests share an idempotency key.",
+      "incident": {"event_type": "SUPPLIER_DELAY", "supplier_id": "SUP-A"},
+      "expected": {
+        "invariants": ["one_event", "one_incident", "one_run"]
+      }
+    }
+  ]
+}
